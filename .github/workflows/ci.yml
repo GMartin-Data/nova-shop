@@ -6,6 +6,10 @@ on:
   push:
     branches: [main]
 
+# Read-only token, written here rather than left to the repository setting.
+permissions:
+  contents: read
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -13,6 +17,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # full history, for the commit and secret checks below
+          persist-credentials: false # nothing pushes; keep the token out of .git/config
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pre-commit run --all-files --show-diff-on-failure
