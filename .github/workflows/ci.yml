@@ -1,0 +1,22 @@
+# Replays the local quality gates so that `git commit --no-verify` cannot bypass them.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history, for the secret scan below
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pre-commit run --all-files --show-diff-on-failure
+      # The gitleaks pre-commit hook only scans staged changes, so it scans nothing in CI.
+      # Scan the whole history instead, with the same gitleaks version as the hook.
+      - name: gitleaks (full history)
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.0 git /repo --redact --verbose
