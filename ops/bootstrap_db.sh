@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# bootstrap_db.sh — Creates roles, the two databases (owned by engineer) and their schemas.
+# Run: ops/bootstrap_db.sh (from anywhere; needs the pg-novashop container up). Replayable.
+# Good when: it ends with "Bootstrap done" and ops/check_foundation.sh passes.
+# Connects as postgres through the container socket (trust auth inside the container):
+# the superuser password is never needed on the host.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+psql_admin() {
+    docker compose exec -T pg-novashop psql -X -v ON_ERROR_STOP=1 -U postgres "$@"
+}
+
+echo "== Roles"
+psql_admin -d postgres -f /sql/00_roles.sql
+
+echo "== Databases"
+# create database has no "if not exists" and cannot run inside a do block: guard it here.
+for db in novashop_oltp novashop_olap; do
+    exists="$(psql_admin -d postgres -tA -c "select 1 from pg_database where datname = '$db'")"
+    if [[ "$exists" == "1" ]]; then
+        echo "$db already exists"
+    else
+        psql_admin -d postgres -c "create database $db owner engineer"
+    fi
+done
+
+echo "== Schemas"
+psql_admin -d novashop_oltp -f /sql/10_oltp_schema.sql
+psql_admin -d novashop_olap -f /sql/11_olap_schemas.sql
+
+echo "Bootstrap done"
