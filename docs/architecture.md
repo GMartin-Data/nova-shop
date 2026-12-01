@@ -1,0 +1,273 @@
+# Architecture de la chaîne de données NovaShop
+
+Ce document décrit les composants de la chaîne, leurs interactions et les décisions d'architecture qui les relient. Il est mis à jour à chaque phase du projet : la colonne « Statut » des tableaux passe de *prévu* à *en place* quand le composant est livré et vérifié.
+
+## 1. Vue d'ensemble
+
+Des fichiers CSV arrivent par lots ; chaque lot contient l'**état complet** de chaque fichier. La chaîne les charge dans une base de production (OLTP), les recopie dans un entrepôt (OLAP) où dbt historise les clients et les produits puis construit un schéma en flocon. Airflow orchestre le tout, chaque étape écrit une ligne dans un journal, et un échec déclenche une alerte.
+
+```mermaid
+flowchart LR
+    CSV["CSV d'un lot<br/>clients, categories,<br/>produits, ventes"]
+    subgraph OLTP["Base novashop_oltp"]
+        T["schéma oltp<br/>4 tables + rejets"]
+    end
+    subgraph OLAP["Base novashop_olap"]
+        SRC["oltp_src<br/>copie brute"]
+        SNAP["snapshots<br/>historique SCD 2"]
+        STG["staging<br/>vues stg_*"]
+        MARTS["marts<br/>flocon dim_* / fct_ventes"]
+    end
+    DASH["Tableau de bord<br/>SLI / SLO"]
+    LOG["etl_log.csv"]
+
+    CSV -- "ETL 1 Python<br/>règles, rejets, upsert" --> T
+    T -- "EL Python<br/>copie intégrale" --> SRC
+    SRC -- "dbt snapshot" --> SNAP
+    SRC -- "dbt" --> STG
+    SNAP -- "dbt" --> MARTS
+    STG -- "dbt" --> MARTS
+    T -. "une ligne par fichier et par étape" .-> LOG
+    LOG --> DASH
+    MARTS --> DASH
+```
+
+## 2. Décisions d'architecture
+
+| Décision | Choix | Raison | Alternative écartée |
+|---|---|---|---|
+| Topologie PostgreSQL | un serveur, deux bases (`novashop_oltp`, `novashop_olap`) | le brief impose deux **bases**, pas deux serveurs ; à cette échelle, l'isolation physique n'apporte rien sur une seule machine ; les rôles sont définis une fois et le refus de connexion de l'analyst à l'OLTP se démontre réellement | deux serveurs : plus réaliste en production (isolation de charge, réglages opposés, rayon d'impact d'une panne), mais rôles dupliqués et refus de connexion trivial |
+| Passage OLTP → OLAP | copie Python intégrale dans le schéma `oltp_src`, puis dbt | dbt ne lit qu'une base ; l'entrepôt n'interroge jamais la production en direct ; la copie est une étape journalisée comme les autres ; aucun mot de passe stocké en base | `postgres_fdw` (tables étrangères) : zéro copie, mais couplage direct à la production et identifiants dans un *user mapping* |
+| Séparable physiquement | les deux bases ne se lisent jamais l'une l'autre | passer à deux serveurs ne demanderait que de changer une chaîne de connexion | — |
+| Historisation | `dbt snapshot`, stratégie `check` sur les colonnes métier | imposé par le brief ; une version n'est créée que si une valeur change | stratégie `timestamp` sur `updated_at` |
+| Transformations Python | pandas | 5 000 lignes : un moteur distribué serait un surcoût sans bénéfice | PySpark |
+| Orchestration | Airflow 3, LocalExecutor | les tâches tournent sur la même machine ; ni file de messages ni workers à opérer | CeleryExecutor (Redis + workers) |
+| Alerte | webhook Discord | même mécanisme qu'un webhook Slack (une URL secrète, un `POST` JSON) sans application à créer | e-mail SMTP : identifiants d'un compte de messagerie à stocker |
+| Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
+
+## 3. Composants
+
+### 3.1 Données et stockage
+
+| Composant | Rôle | Technologie | Statut |
+|---|---|---|---|
+| Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
+| Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | prévu |
+| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | prévu |
+| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | prévu |
+| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | prévu |
+| Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | prévu |
+| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | prévu |
+| Schémas `dev_*` | bac à sable de développement dbt, isolé des schémas réels | dbt, cible `dev` | prévu |
+| Serveur `pg-airflow` | base interne d'Airflow (état des DAG et des tâches), séparée des données métier | PostgreSQL, conteneur | prévu |
+
+### 3.2 Traitements
+
+| Composant | Rôle | Technologie | Statut |
+|---|---|---|---|
+| ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) | Python, pandas, psycopg | prévu |
+| EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` | Python, psycopg | prévu |
+| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | prévu |
+| Journal (`etl/`) | écrit `etl_log.csv` : une ligne par fichier et par étape (13 colonnes, statut `ok`, `skip` ou `error`) | Python | prévu |
+| Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
+
+### 3.3 Orchestration
+
+| Composant | Rôle | Technologie | Statut |
+|---|---|---|---|
+| `airflow-apiserver` | interface web et API ; les tâches lui rendent compte de leur état | Airflow 3.4, port hôte 8080 | prévu |
+| `airflow-scheduler` | déclenche les exécutions et lance les tâches (LocalExecutor : sous-processus locaux) | Airflow 3.4 | prévu |
+| `airflow-dag-processor` | analyse les fichiers de DAG et les enregistre en base ; obligatoire depuis Airflow 3 | Airflow 3.4 | prévu |
+| DAG (`airflow/dags/`) | enchaîne les étapes d'un lot, paramétré par le nom du lot (§ 5) | Python | prévu |
+
+### 3.4 Exploitation
+
+| Composant | Rôle | Technologie | Statut |
+|---|---|---|---|
+| Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur l'OLAP, aucun accès à l'OLTP ; utilisateurs nominatifs dans chacun | PostgreSQL | prévu |
+| Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture seule pour le développement) ; distincts des comptes humains | PostgreSQL | prévu |
+| Sauvegarde complète | `pg_dump` de toute la base OLAP, fichier horodaté | `pg_dump`, `cron` | prévu |
+| Sauvegarde partielle | `pg_dump` du seul schéma `snapshots`, à une autre fréquence | `pg_dump`, `cron` | prévu |
+| `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | prévu |
+| Test de restauration | restaure une sauvegarde dans une base jetable et compare les comptes | `pg_restore`, `psql` | prévu |
+| Tableau de bord SLA | affiche les indicateurs (SLI) et leurs cibles (SLO) calculés depuis le journal et les bases | Streamlit | prévu |
+
+### 3.5 Qualité du code
+
+| Composant | Rôle | Technologie | Statut |
+|---|---|---|---|
+| pre-commit | à chaque commit : format des messages, ruff, sqlfluff, shellcheck, gitleaks | pre-commit | prévu |
+| CI | rejoue pre-commit et les tests unitaires sur chaque PR | GitHub Actions | prévu |
+| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | prévu |
+
+## 4. Modèle de données
+
+### 4.1 OLTP (normalisé)
+
+```mermaid
+erDiagram
+    CATEGORIES ||--o{ PRODUITS : "classe"
+    CLIENTS ||--o{ VENTES : "achète"
+    PRODUITS ||--o{ VENTES : "est vendu"
+    CATEGORIES {
+        int categorie_id PK
+        text libelle
+        timestamp updated_at
+        timestamp date_traitement
+    }
+    PRODUITS {
+        int produit_id PK
+        text libelle
+        int categorie_id FK
+        numeric prix
+        timestamp updated_at
+        timestamp date_traitement
+    }
+    CLIENTS {
+        int client_id PK
+        text nom
+        text prenom
+        text email
+        text telephone
+        text adresse
+        text ville
+        char code_postal
+        date date_naissance
+        timestamp updated_at
+        timestamp date_traitement
+    }
+    VENTES {
+        int vente_id PK
+        date date_vente
+        int client_id FK
+        int produit_id FK
+        int quantite
+        numeric montant
+        timestamp date_traitement
+    }
+```
+
+### 4.2 OLAP (flocon)
+
+Une ligne de `fct_ventes` = une vente. `dim_client` et `dim_produit` gardent une ligne par **version** (SCD type 2), identifiée par une clé de substitution ; `dim_categorie` est écrasée à chaque changement (type 1) ; `dim_date` couvre chaque jour entre la première et la dernière vente.
+
+```mermaid
+erDiagram
+    DIM_CATEGORIE ||--o{ DIM_PRODUIT : "classe"
+    DIM_PRODUIT ||--o{ FCT_VENTES : "version vendue"
+    DIM_CLIENT ||--o{ FCT_VENTES : "version acheteuse"
+    DIM_DATE ||--o{ FCT_VENTES : "jour de vente"
+    DIM_CLIENT {
+        text client_sk PK
+        int client_id
+        text nom
+        text prenom
+        text email
+        text ville
+        char code_postal
+        timestamp valide_du
+        timestamp valide_au
+        boolean est_courant
+    }
+    DIM_PRODUIT {
+        text produit_sk PK
+        int produit_id
+        text libelle
+        numeric prix
+        int categorie_id FK
+        timestamp valide_du
+        timestamp valide_au
+        boolean est_courant
+    }
+    DIM_CATEGORIE {
+        int categorie_id PK
+        text libelle
+    }
+    DIM_DATE {
+        int date_id PK
+        date date_complete
+        int annee
+        int trimestre
+        int mois
+        int jour_semaine
+    }
+    FCT_VENTES {
+        int vente_id PK
+        text client_sk FK
+        text produit_sk FK
+        int date_id FK
+        int quantite
+        numeric montant
+    }
+```
+
+Points de modélisation :
+
+- `valide_du` et `valide_au` sont des dates **techniques** : l'heure du snapshot qui a vu le changement, pas la date métier du changement.
+- Chaque vente est rattachée à la version **courante** du client et du produit au moment de son chargement (exigence du brief). La table étant incrémentale, une vente déjà chargée garde la version qu'elle avait ; une reconstruction complète la rattacherait à la version courante du jour.
+- Types et clés de substitution indicatifs : fixés à l'implémentation.
+
+## 5. Orchestration d'un lot
+
+Un DAG unique, déclenché avec le nom du lot en paramètre. Chaque tâche est idempotente : relancer un lot ne change pas le résultat.
+
+```mermaid
+flowchart LR
+    CAT["etl1_categories"] --> PRO["etl1_produits"]
+    CLI["etl1_clients"]
+    PRO --> VEN["etl1_ventes<br/>journal skip au lot 1"]
+    CLI --> VEN
+    VEN --> EL["el_oltp_to_olap"]
+    EL --> SNAP["dbt_snapshot"]
+    SNAP --> BUILD["dbt_build<br/>modèles + tests"]
+```
+
+L'ordre suit les clés étrangères : une catégorie doit exister avant ses produits, un client et un produit avant leurs ventes. Le snapshot passe **une fois par lot** : c'est ce passage qui fige l'état du lot et crée les nouvelles versions. Découpage et noms des tâches indicatifs, fixés à l'implémentation.
+
+## 6. Alerte sur échec
+
+```mermaid
+sequenceDiagram
+    participant T as Tâche (ex. etl1_clients)
+    participant A as Airflow
+    participant CB as on_failure_callback
+    participant D as Discord
+    T->>T: écrit sa ligne error dans etl_log.csv
+    T->>A: lève une exception
+    A->>CB: contexte (dag_id, task_id, run_id, exception)
+    CB->>D: POST JSON sur l'URL du webhook
+    D-->>CB: accusé de réception
+```
+
+L'URL du webhook est un secret (qui la détient peut écrire dans le salon) : elle est fournie par une variable d'environnement, jamais versionnée.
+
+## 7. Déploiement
+
+```mermaid
+flowchart TB
+    subgraph HOST["Poste hôte"]
+        CRON["cron<br/>sauvegardes planifiées"]
+        DUMP["pg_dump + ~/.pgpass"]
+        ST["Streamlit"]
+        DATA["data/<br/>lots, etl_log.csv, sauvegardes"]
+        subgraph DC["Docker Compose"]
+            PG["pg-novashop<br/>PostgreSQL 18, port 5434"]
+            PGA["pg-airflow<br/>métadonnées Airflow"]
+            API["airflow-apiserver<br/>port 8080"]
+            SCH["airflow-scheduler<br/>LocalExecutor"]
+            DP["airflow-dag-processor"]
+        end
+    end
+    DISCORD["Discord"]
+
+    CRON --> DUMP --> PG
+    DUMP --> DATA
+    SCH -- "ETL, EL, dbt" --> PG
+    SCH & DP & API --> PGA
+    SCH <-->|"volume monté"| DATA
+    SCH -- "échec" --> DISCORD
+    ST --> PG
+    ST --> DATA
+```
+
+Les sauvegardes et le tableau de bord tournent sur l'hôte ; PostgreSQL et Airflow dans Docker. Le dossier `data/` est partagé entre l'hôte et les conteneurs Airflow (lecture des lots, écriture du journal), et n'est jamais versionné.
