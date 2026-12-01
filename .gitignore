@@ -1,0 +1,22 @@
+# Data: CSV batches, etl_log.csv, rejects, backups (personal data, even if fictitious)
+data/
+
+# Secrets and local settings
+.env
+.claude/settings.local.json
+
+# Personal working files (they point outside the repository)
+CLAUDE.md
+progress.md
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# dbt artifacts
+target/
+dbt_packages/
+logs/
