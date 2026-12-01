@@ -1,0 +1,14 @@
+# dbt project. At the repository root (constraint of the dbt MCP wrapper); sources live in dbt/.
+# Profile nova_shop is in ~/.dbt/profiles.yml (outside the repository).
+name: nova_shop
+version: "0.1.0"
+profile: nova_shop
+
+model-paths: ["dbt/models"]
+snapshot-paths: ["dbt/snapshots"]
+macro-paths: ["dbt/macros"]
+test-paths: ["dbt/tests"]
+seed-paths: ["dbt/seeds"]
+analysis-paths: ["dbt/analyses"]
+
+clean-targets: ["target", "dbt_packages"]
