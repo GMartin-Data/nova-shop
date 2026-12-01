@@ -1,0 +1,23 @@
+[project]
+name = "nova-shop"
+version = "0.1.0"
+description = "Data engineering training project: CSV batches to OLTP, dbt warehouse, Airflow, PostgreSQL operations."
+readme = "README.md"
+requires-python = "==3.12.*"
+dependencies = [
+    # Exact pins: the dbt MCP wrapper requires dbt-core 1.12.x.
+    "dbt-core==1.12.7",
+    "dbt-postgres==1.11.0",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,36 @@
+# Replays the local quality gates so that `git commit --no-verify` cannot bypass them.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only token, written here rather than left to the repository setting.
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history, for the commit and secret checks below
+          persist-credentials: false # nothing pushes; keep the token out of .git/config
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pre-commit run --all-files --show-diff-on-failure
+      # --all-files runs only the pre-commit stage, never the commit-msg hook:
+      # replay the message check on every commit of the PR, or of the push.
+      - name: commit messages
+        env:
+          RANGE: >-
+            ${{ github.event_name == 'pull_request'
+                && format('origin/{0}..HEAD', github.base_ref)
+                || format('{0}..{1}', github.event.before, github.sha) }}
+        run: .github/scripts/check_commit_messages.sh "$RANGE"
+      # The gitleaks pre-commit hook only scans staged changes, so it scans nothing in CI.
+      # Scan the whole history instead, with the same gitleaks version as the hook.
+      - name: gitleaks (full history)
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.0 git /repo --redact --verbose

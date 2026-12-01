@@ -1,0 +1,30 @@
+# Local stack. Phase 1: the PostgreSQL server holding novashop_oltp and novashop_olap.
+# Airflow services are added in phase 4.
+# Run: docker compose up -d. Good when: `docker compose ps` shows pg-novashop (healthy).
+name: nova_shop
+
+services:
+  pg-novashop:
+    # Major version pinned: the host pg_dump is 18 and refuses a newer server.
+    image: postgres:18
+    container_name: pg-novashop
+    environment:
+      # Required by the image, used only at first start; never used from the host.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Loopback only: the server is not reachable from the local network.
+      - "127.0.0.1:5434:5432"
+    volumes:
+      # PostgreSQL 18+ image: mount the parent directory, not /var/lib/postgresql/data.
+      - pg_novashop_data:/var/lib/postgresql
+      # Bootstrap scripts, played explicitly by ops/bootstrap_db.sh (not by the image).
+      - ./sql:/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pg_novashop_data:
