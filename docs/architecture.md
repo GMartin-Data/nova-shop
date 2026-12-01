@@ -1,6 +1,6 @@
 # Architecture de la chaîne de données NovaShop
 
-Ce document décrit les composants de la chaîne, leurs interactions et les décisions d'architecture qui les relient. Il est mis à jour à chaque phase du projet : la colonne « Statut » des tableaux passe de *prévu* à *en place* quand le composant est livré et vérifié.
+Ce document décrit les composants de la chaîne, leurs interactions et les décisions d'architecture qui les relient. Il est mis à jour à chaque phase du projet. La colonne « Statut » des tableaux prend trois valeurs : *prévu* (rien n'existe encore), *partiel* (le composant existe et est vérifié, mais une partie de son rôle reste à livrer : la cellule dit laquelle et à quelle phase), *en place* (le rôle décrit est entièrement livré et vérifié).
 
 ## 1. Vue d'ensemble
 
@@ -52,12 +52,12 @@ flowchart LR
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
 | Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
-| Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | prévu |
-| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | prévu |
-| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | prévu |
-| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | prévu |
-| Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | prévu |
-| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | prévu |
+| Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | en place |
+| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | partiel : base et schéma vides, tables en phase 2 |
+| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | partiel : base et schéma vides, copie en phase 2 |
+| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : schéma vide, snapshots en phase 3 |
+| Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | partiel : schéma vide, vues en phase 3 |
+| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | partiel : schéma vide, flocon en phase 3 |
 | Schémas `dev_*` | bac à sable de développement dbt, isolé des schémas réels | dbt, cible `dev` | prévu |
 | Serveur `pg-airflow` | base interne d'Airflow (état des DAG et des tâches), séparée des données métier | PostgreSQL, conteneur | prévu |
 
@@ -67,7 +67,7 @@ flowchart LR
 |---|---|---|---|
 | ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) | Python, pandas, psycopg | prévu |
 | EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` | Python, psycopg | prévu |
-| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | prévu |
+| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : `dbt_project.yml` et connexion vérifiés, modèles en phase 3 |
 | Journal (`etl/`) | écrit `etl_log.csv` : une ligne par fichier et par étape (13 colonnes, statut `ok`, `skip` ou `error`) | Python | prévu |
 | Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
 
@@ -84,11 +84,11 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur l'OLAP, aucun accès à l'OLTP ; utilisateurs nominatifs dans chacun | PostgreSQL | prévu |
-| Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture seule pour le développement) ; distincts des comptes humains | PostgreSQL | prévu |
+| Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur l'OLAP, aucun accès à l'OLTP ; utilisateurs nominatifs dans chacun | PostgreSQL | partiel : rôles créés, propriétaires des bases et schémas, utilisateur `greg` dans `engineer` ; droits de l'analyst et autres utilisateurs en phase 5 |
+| Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture seule pour le développement) ; distincts des comptes humains | PostgreSQL | partiel : comptes créés, connexion vérifiée, `etl_service` agit en `engineer` ; droits de lecture de `dbt_ro` en phase 5 |
 | Sauvegarde complète | `pg_dump` de toute la base OLAP, fichier horodaté | `pg_dump`, `cron` | prévu |
 | Sauvegarde partielle | `pg_dump` du seul schéma `snapshots`, à une autre fréquence | `pg_dump`, `cron` | prévu |
-| `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | prévu |
+| `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | en place |
 | Test de restauration | restaure une sauvegarde dans une base jetable et compare les comptes | `pg_restore`, `psql` | prévu |
 | Tableau de bord SLA | affiche les indicateurs (SLI) et leurs cibles (SLO) calculés depuis le journal et les bases | Streamlit | prévu |
 
@@ -96,7 +96,7 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| pre-commit | à chaque commit : format des messages, ruff, sqlfluff, shellcheck, gitleaks | pre-commit | prévu |
+| pre-commit | à chaque commit : format des messages, ruff, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
 | CI | rejoue pre-commit et les tests unitaires sur chaque PR | GitHub Actions | prévu |
 | Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | prévu |
 
