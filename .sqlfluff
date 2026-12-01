@@ -1,0 +1,24 @@
+[sqlfluff]
+dialect = postgres
+# Never the dbt templater: it would compile dbt outside the MCP wrapper.
+templater = jinja
+max_line_length = 100
+
+[sqlfluff:templater:jinja]
+# Provides ref(), source(), config()... as stubs so dbt models lint without dbt.
+apply_dbt_builtins = True
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = lower
