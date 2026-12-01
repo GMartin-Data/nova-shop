@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check_foundation.sh — Checks the phase 1 foundation: roles, database and schema owners,
-# default role of etl_service. Read-only.
+# default role of etl_service and greg. Read-only.
 # Run: ops/check_foundation.sh (from anywhere; needs the pg-novashop container up).
 # Good when: it prints "OK" for every check and exits 0.
 set -euo pipefail
@@ -31,14 +31,15 @@ check "roles (name|login|superuser|member of)" \
     "analyst|f|f|
 dbt_ro|t|f|
 engineer|f|f|
-etl_service|t|f|engineer" \
+etl_service|t|f|engineer
+greg|t|f|engineer" \
     "$(query postgres postgres "
         select r.rolname, r.rolcanlogin, r.rolsuper,
                coalesce(string_agg(g.rolname, ',' order by g.rolname), '')
         from pg_roles as r
         left join pg_auth_members as m on m.member = r.oid
         left join pg_roles as g on g.oid = m.roleid
-        where r.rolname in ('engineer', 'analyst', 'etl_service', 'dbt_ro')
+        where r.rolname in ('engineer', 'analyst', 'etl_service', 'dbt_ro', 'greg')
         group by r.rolname, r.rolcanlogin, r.rolsuper
         order by r.rolname")"
 
@@ -67,6 +68,10 @@ staging|engineer" \
 check "etl_service acts as engineer (session_user|current_user)" \
     "etl_service|engineer" \
     "$(query etl_service novashop_olap "select session_user, current_user")"
+
+check "greg acts as engineer (session_user|current_user)" \
+    "greg|engineer" \
+    "$(query greg novashop_olap "select session_user, current_user")"
 
 if ((failures > 0)); then
     echo "$failures check(s) failed"

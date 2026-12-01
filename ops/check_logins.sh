@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_logins.sh — Checks that the service accounts log in from the host through the
+# check_logins.sh — Checks that the login accounts log in from the host through the
 # published port, with the password read from ~/.pgpass (never typed). Read-only.
 # Run: ops/check_logins.sh (needs the pg-novashop container up and ops/set_passwords.sh done).
 # Good when: it prints "OK" for every account and exits 0.
@@ -27,6 +27,7 @@ check() {
 check etl_service novashop_olap "etl_service|engineer"
 check etl_service novashop_oltp "etl_service|engineer"
 check dbt_ro novashop_olap "dbt_ro|dbt_ro"
+check greg novashop_olap "greg|engineer"
 
 if ((failures > 0)); then
     echo "$failures check(s) failed"

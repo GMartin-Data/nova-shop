@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# set_passwords.sh — Sets random passwords for the service accounts and stores them in ~/.pgpass.
+# set_passwords.sh — Sets random passwords for the login accounts and stores them in ~/.pgpass.
 # Run: ops/set_passwords.sh, by a human (needs the pg-novashop container up). Prints no secret.
 # Replayable: each run rotates the passwords and rewrites the matching ~/.pgpass lines,
 # leaving every other line untouched.
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 pgpass="${PGPASSFILE:-$HOME/.pgpass}"
 host=localhost
 port=5434
-accounts=(etl_service dbt_ro)
+accounts=(etl_service dbt_ro greg)
 
 # Every file created from here on is readable by its owner only.
 umask 077

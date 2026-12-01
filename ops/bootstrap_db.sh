@@ -15,6 +15,9 @@ psql_admin() {
 echo "== Roles"
 psql_admin -d postgres -f /sql/00_roles.sql
 
+echo "== Users"
+psql_admin -d postgres -f /sql/01_users.sql
+
 echo "== Databases"
 # create database has no "if not exists" and cannot run inside a do block: guard it here.
 for db in novashop_oltp novashop_olap; do
