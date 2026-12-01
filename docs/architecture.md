@@ -97,7 +97,7 @@ flowchart LR
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
 | pre-commit | à chaque commit : format des messages, ruff, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
-| CI | rejoue pre-commit et les tests unitaires sur chaque PR | GitHub Actions | prévu |
+| CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | partiel : en place sauf les tests unitaires (phase 2) |
 | Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | prévu |
 
 ## 4. Modèle de données
