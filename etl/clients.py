@@ -4,6 +4,15 @@ from __future__ import annotations
 
 import pandas as pd
 
+from etl.rules import (
+    deduplicate,
+    is_integer_text,
+    parse_date,
+    parse_timestamp,
+    split_on_motif,
+    strip_to_null,
+)
+
 # Columns of clients.csv, in file order (the brief, section 2).
 CSV_COLUMNS = (
     "client_id",
@@ -35,10 +44,7 @@ def clean_clients(clients: pd.DataFrame) -> pd.DataFrame:
     Returns:
         The same rows, cleaned; types are unchanged (code_postal stays text).
     """
-    cleaned = clients.copy()
-    for column in CSV_COLUMNS:
-        values = cleaned[column].str.strip()
-        cleaned[column] = values.mask(values == "")  # empty text becomes a null
+    cleaned = strip_to_null(clients, CSV_COLUMNS)
     for column in ("nom", "prenom"):
         cleaned[column] = cleaned[column].str.replace(r"\s+", " ", regex=True)
     cleaned["nom"] = cleaned["nom"].str.upper()
@@ -60,28 +66,21 @@ def type_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     Returns:
         (typed, rejects): typed rows, and rejected rows with their text values and a motif.
     """
-    updated_at = pd.to_datetime(
-        clients["updated_at"], format="%Y-%m-%d %H:%M:%S", errors="coerce"
-    )  # anything else becomes NaT
-    date_naissance = pd.to_datetime(clients["date_naissance"], format="%Y-%m-%d", errors="coerce")
-
-    # case_when keeps the first true condition: the order below is the order of the checks.
-    motif = pd.Series(None, index=clients.index, dtype="object").case_when(
+    date_naissance = parse_date(clients["date_naissance"])
+    kept, rejects = split_on_motif(
+        clients,
         [
-            (~clients["client_id"].str.fullmatch(r"[0-9]+"), "client_id_invalide"),
-            (updated_at.isna(), "updated_at_invalide"),
+            (~is_integer_text(clients["client_id"]), "client_id_invalide"),
+            (parse_timestamp(clients["updated_at"]).isna(), "updated_at_invalide"),
             (date_naissance.isna() & clients["date_naissance"].notna(), "date_naissance_invalide"),
-        ]
+        ],
     )
-    rejected = motif.notna()
-
-    typed = clients[~rejected].assign(
-        client_id=clients["client_id"][~rejected].astype("int64"),
-        updated_at=updated_at[~rejected],
-        date_naissance=date_naissance[~rejected],
+    typed = kept.assign(
+        client_id=kept["client_id"].astype("int64"),
+        updated_at=parse_timestamp(kept["updated_at"]),
+        date_naissance=parse_date(kept["date_naissance"]),
     )
-    rejects = clients[rejected].assign(motif=motif[rejected])
-    return typed.reset_index(drop=True), rejects.reset_index(drop=True)
+    return typed, rejects
 
 
 def validate_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -99,36 +98,24 @@ def validate_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]
     # No space, a single @, a dot in the domain; accents allowed. A null never matches.
     email_ok = clients["email"].str.fullmatch(EMAIL_PATTERN)
     code_postal_ok = clients["code_postal"].str.fullmatch(r"[0-9]{5}")
-
-    # case_when keeps the first true condition: the order below is the order of the checks.
-    motif = pd.Series(None, index=clients.index, dtype="object").case_when(
+    return split_on_motif(
+        clients,
         [
             (clients["nom"].isna(), "nom_manquant"),
             (clients["prenom"].isna(), "prenom_manquant"),
             (~email_ok, "email_invalide"),
             (clients["code_postal"].notna() & ~code_postal_ok, "code_postal_invalide"),
-        ]
+        ],
     )
-    rejected = motif.notna()
-
-    rejects = clients[rejected].assign(motif=motif[rejected])
-    return clients[~rejected].reset_index(drop=True), rejects.reset_index(drop=True)
 
 
 def deduplicate_clients(clients: pd.DataFrame) -> pd.DataFrame:
-    """Keep one row per client_id: the one with the most recent updated_at.
-
-    On equal updated_at, the row that comes last in the file (highest numero_ligne) wins.
-    Dropped rows are not rejects: the caller counts them for the journal message.
+    """Keep one row per client_id: the most recent updated_at, then the last line of the file.
 
     Args:
         clients: One row per CSV line, with client_id, a typed updated_at and numero_ligne.
 
     Returns:
-        One row per client_id, all columns kept.
+        One row per client_id, in file order, all columns kept.
     """
-    # Sort so that the winner of each client_id comes last, then keep that last row.
-    ordered = clients.sort_values(["updated_at", "numero_ligne"])
-    deduplicated = ordered.drop_duplicates(subset="client_id", keep="last")
-    # Back to file order: easier to read, and to compare with the CSV.
-    return deduplicated.sort_values("numero_ligne").reset_index(drop=True)
+    return deduplicate(clients, "client_id")
