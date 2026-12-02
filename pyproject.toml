@@ -24,3 +24,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+# The etl package lives at the repository root and is not installed: make it importable.
+pythonpath = ["."]
