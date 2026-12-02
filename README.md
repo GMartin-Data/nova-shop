@@ -86,13 +86,16 @@ pyproject.toml       dépendances Python, épinglées (uv.lock)
 dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
 sql/                 NN_*.sql rejouables : rôles, utilisateurs, schémas
 ops/                 amorçage, mots de passe, vérifications
+tests/unit/          tests unitaires (pytest, sans base)
 docs/                architecture
 ```
 
 ## Qualité
 
 - **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, sqlfluff, shellcheck, gitleaks.
-- **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles et cherche des secrets dans tout l'historique.
+- **Tests unitaires** : `uv run pytest tests/unit` (sans base de données).
+- **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles, lance les tests unitaires et cherche des secrets dans tout l'historique.
+- **`main` protégée** (ruleset GitHub) : aucun push direct, même pour une correction d'une ligne ; tout passe par une PR, mergée seulement si la CI est verte.
 
 ## Écarts au brief
 
