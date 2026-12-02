@@ -53,7 +53,7 @@ flowchart LR
 |---|---|---|---|
 | Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
 | Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | en place |
-| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | partiel : base et schéma vides, tables en phase 2 |
+| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | partiel : tables créées (`sql/20_oltp_tables.sql`), vides ; chargement par l'ETL 1 en phase 2 |
 | Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | partiel : base et schéma vides, copie en phase 2 |
 | Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : schéma vide, snapshots en phase 3 |
 | Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | partiel : schéma vide, vues en phase 3 |
