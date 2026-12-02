@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pandas as pd
 import psycopg
+from psycopg.types.json import Jsonb
 
 # Columns of oltp.clients filled from the file, in the order of UPSERT_CLIENTS.
 CLIENT_COLUMNS = (
@@ -48,6 +49,54 @@ where (
     excluded.ville, excluded.code_postal, excluded.date_naissance, excluded.updated_at
 )
 """
+
+
+# A rejected line is kept once per batch and file: replaying a batch adds no duplicate.
+INSERT_REJETS = """
+insert into oltp.rejets (lot, fichier, numero_ligne, donnees, motif, date_traitement)
+values (%s, %s, %s, %s, %s, %s)
+on conflict (lot, fichier, numero_ligne) do nothing
+"""
+
+
+def rejet_rows(
+    raw: pd.DataFrame, rejects: pd.DataFrame, lot: str, fichier: str, now: datetime
+) -> list[tuple[object, ...]]:
+    """Build one oltp.rejets row per rejected line, with the raw text of the line.
+
+    Args:
+        raw: The lines as read from the file (text values and numero_ligne).
+        rejects: The rejected lines of every step, with numero_ligne and motif.
+        lot: The batch, for example "lot2".
+        fichier: The file name, for example "clients.csv".
+        now: The date_traitement of this run.
+
+    Returns:
+        (lot, fichier, numero_ligne, donnees, motif, date_traitement) tuples in file order;
+        donnees maps each column of the file to its raw text.
+    """
+    lines = raw.set_index("numero_ligne")  # look up the raw text of a line by its number
+    ordered = rejects.sort_values("numero_ligne")
+    return [
+        (lot, fichier, int(numero_ligne), lines.loc[numero_ligne].to_dict(), motif, now)
+        for numero_ligne, motif in zip(ordered["numero_ligne"], ordered["motif"], strict=True)
+    ]
+
+
+def insert_rejets(conn: psycopg.Connection, rows: list[tuple[object, ...]]) -> int:
+    """Insert reject rows; a line already rejected for this batch and file is skipped.
+
+    Args:
+        conn: An open connection; the caller commits.
+        rows: Rows built by rejet_rows.
+
+    Returns:
+        The number of rejects inserted.
+    """
+    with conn.cursor() as cursor:
+        # Jsonb: psycopg sends the dict as a jsonb value.
+        cursor.executemany(INSERT_REJETS, [(*row[:3], Jsonb(row[3]), *row[4:]) for row in rows])
+        return cursor.rowcount
 
 
 def client_rows(clients: pd.DataFrame, now: datetime) -> list[tuple[object, ...]]:
