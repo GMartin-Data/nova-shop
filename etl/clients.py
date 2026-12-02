@@ -44,6 +44,43 @@ def clean_clients(clients: pd.DataFrame) -> pd.DataFrame:
     return cleaned
 
 
+def type_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Type client_id, updated_at and date_naissance; reject the lines that do not convert.
+
+    Dates must be in ISO format (no guessing between day and month). client_id and updated_at
+    are required; an empty date_naissance stays null. A line with several faults gets only the
+    first motif, in the order client_id, updated_at, date_naissance.
+
+    Args:
+        clients: Cleaned rows (text values, nulls for empty ones), with numero_ligne.
+
+    Returns:
+        (typed, rejects): typed rows, and rejected rows with their text values and a motif.
+    """
+    updated_at = pd.to_datetime(
+        clients["updated_at"], format="%Y-%m-%d %H:%M:%S", errors="coerce"
+    )  # anything else becomes NaT
+    date_naissance = pd.to_datetime(clients["date_naissance"], format="%Y-%m-%d", errors="coerce")
+
+    # case_when keeps the first true condition: the order below is the order of the checks.
+    motif = pd.Series(None, index=clients.index, dtype="object").case_when(
+        [
+            (~clients["client_id"].str.fullmatch(r"[0-9]+"), "client_id_invalide"),
+            (updated_at.isna(), "updated_at_invalide"),
+            (date_naissance.isna() & clients["date_naissance"].notna(), "date_naissance_invalide"),
+        ]
+    )
+    rejected = motif.notna()
+
+    typed = clients[~rejected].assign(
+        client_id=clients["client_id"][~rejected].astype("int64"),
+        updated_at=updated_at[~rejected],
+        date_naissance=date_naissance[~rejected],
+    )
+    rejects = clients[rejected].assign(motif=motif[rejected])
+    return typed.reset_index(drop=True), rejects.reset_index(drop=True)
+
+
 def deduplicate_clients(clients: pd.DataFrame) -> pd.DataFrame:
     """Keep one row per client_id: the one with the most recent updated_at.
 
