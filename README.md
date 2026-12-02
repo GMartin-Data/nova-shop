@@ -31,7 +31,7 @@ uv run pre-commit install
 docker compose up -d
 docker compose ps                 # pg-novashop doit être (healthy)
 
-# 4. Rôles, bases et schémas, joués en postgres par le socket du conteneur
+# 4. Rôles, bases, schémas et tables OLTP, joués en postgres par le socket du conteneur
 ops/bootstrap_db.sh               # finit par « Bootstrap done »
 ops/check_foundation.sh           # tout « OK » : bases et schémas possédés par engineer
 
@@ -39,6 +39,8 @@ ops/check_foundation.sh           # tout « OK » : bases et schémas possédés
 ops/set_passwords.sh              # n'affiche aucun secret ; chaque relance les renouvelle
 ops/check_logins.sh               # connexion depuis l'hôte sans saisir de mot de passe
 ```
+
+Si `ops/bootstrap_db.sh` échoue sur `/sql/…: No such file or directory`, le dossier `sql/` a été supprimé puis recréé (par exemple par un `git checkout` vers un commit qui ne le contient pas) alors que le conteneur tournait : le montage pointe encore vers l'ancien dossier. `docker compose restart pg-novashop` refait le montage ; la base, dans son volume, n'est pas touchée.
 
 Le superutilisateur ne sert que dans le conteneur : son mot de passe n'est jamais utilisé depuis l'hôte. Aucun script ne contient de mot de passe : `psql`, `pg_dump` et dbt les lisent dans `~/.pgpass`.
 
