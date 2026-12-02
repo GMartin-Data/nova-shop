@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from etl.clients import clean_clients, deduplicate_clients, type_clients
+from etl.clients import clean_clients, deduplicate_clients, type_clients, validate_clients
 
 
 def raw_client(**overrides: str) -> dict[str, str]:
@@ -154,6 +154,89 @@ def test_every_line_is_either_typed_or_rejected() -> None:
 
     lines = typed["numero_ligne"].tolist() + rejects["numero_ligne"].tolist()
     assert sorted(lines) == [2, 3, 4]
+
+
+def typed(*rows: dict[str, str]) -> pd.DataFrame:
+    """Clean and type raw client lines that are all convertible."""
+    frame, rejects = type_clients(cleaned(*rows))
+    assert rejects.empty, "the test data should only test the validations"
+    return frame
+
+
+def test_valid_line_is_kept() -> None:
+    valid, rejects = validate_clients(typed(raw_client()))
+
+    assert rejects.empty
+    assert valid["client_id"].tolist() == [1]
+
+
+@pytest.mark.parametrize(
+    ("column", "motif"), [("nom", "nom_manquant"), ("prenom", "prenom_manquant")]
+)
+def test_missing_nom_or_prenom_is_rejected(column: str, motif: str) -> None:
+    valid, rejects = validate_clients(typed(raw_client(**{column: " "})))
+
+    assert valid.empty
+    assert rejects["motif"].tolist() == [motif]
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "",
+        "jean.dupont",
+        "jean.dupont@exemple",
+        "jean dupont@exemple.fr",
+        "jean@@exemple.fr",
+        "jean@dupont@exemple.fr",
+    ],
+)
+def test_invalid_email_is_rejected(email: str) -> None:
+    valid, rejects = validate_clients(typed(raw_client(email=email)))
+
+    assert valid.empty
+    assert rejects["motif"].tolist() == ["email_invalide"]
+
+
+def test_email_with_accents_is_accepted() -> None:
+    valid, rejects = validate_clients(typed(raw_client(email="élodie.lefèvre@exemple.fr")))
+
+    assert rejects.empty
+    assert valid["email"].tolist() == ["élodie.lefèvre@exemple.fr"]
+
+
+@pytest.mark.parametrize("code_postal", ["6000", "060000", "06 000", "2A004", "AB123"])
+def test_invalid_code_postal_is_rejected(code_postal: str) -> None:
+    valid, rejects = validate_clients(typed(raw_client(code_postal=code_postal)))
+
+    assert valid.empty
+    assert rejects["motif"].tolist() == ["code_postal_invalide"]
+
+
+def test_missing_code_postal_stays_null() -> None:
+    valid, rejects = validate_clients(typed(raw_client(code_postal="")))
+
+    assert rejects.empty
+    assert pd.isna(valid.iloc[0]["code_postal"])
+
+
+def test_only_the_first_validation_motif_is_kept() -> None:
+    _, rejects = validate_clients(typed(raw_client(nom="", email="jean.dupont")))
+
+    assert rejects["motif"].tolist() == ["nom_manquant"]
+
+
+def test_every_line_is_either_valid_or_rejected() -> None:
+    clients = typed(
+        raw_client(client_id="1"),
+        raw_client(client_id="2", email="jean.dupont"),
+        raw_client(client_id="3"),
+    )
+
+    valid, rejects = validate_clients(clients)
+
+    assert valid["numero_ligne"].tolist() == [2, 4]
+    assert rejects["numero_ligne"].tolist() == [3]
 
 
 def make_clients(*rows: tuple[int, int, str, str]) -> pd.DataFrame:

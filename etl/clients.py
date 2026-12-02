@@ -18,6 +18,9 @@ CSV_COLUMNS = (
     "updated_at",
 )
 
+# A format check only: it cannot prove that the address exists.
+EMAIL_PATTERN = r"[^@\s]+@[^@\s]+\.[^@\s]+"
+
 
 def clean_clients(clients: pd.DataFrame) -> pd.DataFrame:
     """Normalise client text values; never rejects a row.
@@ -79,6 +82,37 @@ def type_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     )
     rejects = clients[rejected].assign(motif=motif[rejected])
     return typed.reset_index(drop=True), rejects.reset_index(drop=True)
+
+
+def validate_clients(clients: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Reject clients with a missing nom or prenom, an invalid email or an invalid code_postal.
+
+    An empty code_postal stays null. A line with several faults gets only the first motif, in
+    the order nom, prenom, email, code_postal.
+
+    Args:
+        clients: Typed, deduplicated rows, with numero_ligne.
+
+    Returns:
+        (valid, rejects): valid rows, and rejected rows with a motif.
+    """
+    # No space, a single @, a dot in the domain; accents allowed. A null never matches.
+    email_ok = clients["email"].str.fullmatch(EMAIL_PATTERN)
+    code_postal_ok = clients["code_postal"].str.fullmatch(r"[0-9]{5}")
+
+    # case_when keeps the first true condition: the order below is the order of the checks.
+    motif = pd.Series(None, index=clients.index, dtype="object").case_when(
+        [
+            (clients["nom"].isna(), "nom_manquant"),
+            (clients["prenom"].isna(), "prenom_manquant"),
+            (~email_ok, "email_invalide"),
+            (clients["code_postal"].notna() & ~code_postal_ok, "code_postal_invalide"),
+        ]
+    )
+    rejected = motif.notna()
+
+    rejects = clients[rejected].assign(motif=motif[rejected])
+    return clients[~rejected].reset_index(drop=True), rejects.reset_index(drop=True)
 
 
 def deduplicate_clients(clients: pd.DataFrame) -> pd.DataFrame:
