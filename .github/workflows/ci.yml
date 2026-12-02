@@ -21,6 +21,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pre-commit run --all-files --show-diff-on-failure
+      # A step of this job, not a separate job: only `quality` is a required check in the ruleset.
+      - run: uv run pytest tests/unit
       # --all-files runs only the pre-commit stage, never the commit-msg hook:
       # replay the message check on every commit of the PR, or of the push.
       - name: commit messages
