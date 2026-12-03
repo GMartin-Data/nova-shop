@@ -94,7 +94,8 @@ docs/                architecture
 
 ## Qualité
 
-- **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, sqlfluff, shellcheck, gitleaks.
+- **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, pyright, sqlfluff, shellcheck, gitleaks.
+- **Typage** : `uv run pyright` (mode `standard`, avec `pandas-stubs`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
 - **Tests unitaires** : `uv run pytest tests/unit` (sans base de données).
 - **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles, lance les tests unitaires et cherche des secrets dans tout l'historique.
 - **`main` protégée** (ruleset GitHub) : aucun push direct, même pour une correction d'une ligne ; tout passe par une PR, mergée seulement si la CI est verte.

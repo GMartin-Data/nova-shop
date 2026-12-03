@@ -96,7 +96,8 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| pre-commit | à chaque commit : format des messages, ruff, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
+| pre-commit | à chaque commit : format des messages, ruff, pyright, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
+| Typage | vérification des types sur `etl/` et `tests/`, mode `standard` ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
 | CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | en place |
 | Protection de `main` | aucun push direct : tout passe par une PR, mergée seulement si la CI (`quality`) est verte ; merge commit seul, suppression et push forcé interdits | ruleset GitHub | en place |
 | Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | partiel : pytest en place dans la CI ; règles ETL en phase 2, tests dbt et acceptation en phase 3 |
