@@ -6,7 +6,9 @@ Composants, décisions et diagrammes : [`docs/architecture.md`](docs/architectur
 
 ## État
 
-Phase 1 (socle) : serveur PostgreSQL, rôles, bases et schémas, comptes de service, outillage qualité, projet dbt minimal. Les bases sont vides : l'ETL arrive en phase 2.
+Phase 1 (socle) : serveur PostgreSQL, rôles, bases et schémas, comptes de service, outillage qualité, projet dbt minimal.
+
+Phase 2 (ETL 1) : les lots CSV se chargent dans la base de production (OLTP), avec rejets tracés et journal. L'entrepôt (OLAP) reste vide : il arrive en phase 3.
 
 ## Prérequis
 
@@ -80,16 +82,72 @@ Vérification : `uv run dbt debug` doit finir par `All checks passed!`.
 
 Les lots CSV, fournis avec le brief, ne sont pas versionnés (données personnelles, même fictives). Les placer dans `data/lot1/` et `data/lot2/`. Tout `data/` est ignoré par git.
 
+## Charger un lot (ETL 1)
+
+```bash
+export PGHOST=localhost PGPORT=5434 PGDATABASE=novashop_oltp PGUSER=<votre utilisateur>
+uv run python -m etl --lot lot1                     # catégories, produits, clients, ventes
+uv run python -m etl --lot lot2
+uv run python -m etl --lot lot2 --fichier clients   # un seul fichier
+uv run python -m etl --help                         # chemins des données et du journal
+```
+
+- Connexion par les variables standard de libpq ; le mot de passe vient de `~/.pgpass`.
+- Les fichiers sont chargés dans l'ordre des clés étrangères (les produits ont besoin des catégories, les ventes des clients et des prix), chacun dans **une transaction** : chargé entièrement, rejets compris, ou pas du tout.
+- Au premier échec : ligne `error` au journal, arrêt, code de sortie 1 (les fichiers suivants dépendent des précédents). Un fichier absent donne `skip` s'il s'agit de `ventes.csv` (absent du lot 1) et `error` sinon.
+- **Relancer un lot ne change rien** : une ligne inchangée n'est pas réécrite (upsert avec garde `is distinct from`), une vente déjà chargée est ignorée (une vente n'est jamais modifiée).
+
+### Ce que fait l'ETL
+
+Pour chaque fichier : lecture **tout en texte** (`06000` garde son zéro, un texte comme `NULL` reste une valeur), nettoyage (espaces, valeur vide → `NULL`, nom en majuscules, prénom en initiales, e-mail en minuscules), typage, dédoublonnage (la version la plus récente selon `updated_at`), validations, puis chargement.
+
+Une ligne refusée va dans `oltp.rejets` avec sa **ligne brute** (`donnees`, en `jsonb`) et **un seul motif** : le premier défaut trouvé, dans un ordre fixe.
+
+| Fichier | Motifs, dans l'ordre des contrôles |
+|---|---|
+| `categories.csv` | `categorie_id_invalide`, `updated_at_invalide`, `libelle_manquant` |
+| `produits.csv` | `produit_id_invalide`, `categorie_id_invalide`, `prix_invalide`, `updated_at_invalide`, `libelle_manquant`, `categorie_inconnue` |
+| `clients.csv` | `client_id_invalide`, `updated_at_invalide`, `date_naissance_invalide`, `nom_manquant`, `prenom_manquant`, `email_invalide`, `code_postal_invalide` |
+| `ventes.csv` | `vente_id_invalide`, `date_vente_invalide`, `client_id_invalide`, `produit_id_invalide`, `quantite_invalide`, `montant_invalide`, `vente_contradictoire`, `client_inconnu`, `produit_inconnu`, `date_future`, `montant_incoherent` |
+
+```sql
+-- psql -d novashop_oltp
+select fichier, numero_ligne, motif, donnees ->> 'email' as email_lu
+from oltp.rejets
+where lot = 'lot2'
+order by fichier, numero_ligne;
+```
+
+Les doublons ne sont pas des rejets : un dédoublonnage est une transformation prévue, pas une erreur. Leur nombre figure dans le journal.
+
+### Le journal `data/etl_log.csv`
+
+Une ligne par fichier et par exécution, avec les 12 colonnes du brief (`date_traitement`, `pipeline`, `etape`, `fichier_entree`, `cible`, `heure_debut`, `heure_fin`, `duree_s`, `lignes_traitees`, `lignes_rejetees`, `statut`, `message`).
+
+- `lignes_traitees` compte les lignes **lues** ; `lignes_rejetees`, les lignes rejetées parmi elles.
+- `message` donne le reste du bilan : `valides : 550 ; doublons écartés : 3 ; écrites : 95 ; inchangées : 455`. À la relance d'un lot, `écrites` vaut 0.
+- `date_traitement` est la même valeur que dans les tables : le journal se relie aux lignes que chaque exécution a écrites.
+
+### Sens de `date_traitement`
+
+Dans les tables `oltp`, `date_traitement` est la date du **dernier changement** de la ligne : posée à l'insertion, remise à jour seulement si une valeur change. Pour une ligne jamais modifiée, c'est sa date d'entrée ; pour une ligne modifiée, la date du lot qui a apporté ses valeurs actuelles. `updated_at` est le temps de la source ; `date_traitement`, celui de la chaîne.
+
+### Limite connue : le contrôle des montants
+
+`montant` doit valoir `quantite × prix` à 0,01 près, avec le prix **actuel** de `oltp.produits` : la base de production ne garde pas l'historique des prix. Si le prix d'un produit changeait dans un lot futur, ses anciennes ventes, redonnées à chaque lot, seraient contrôlées au nouveau prix et rejetées à tort. Sans effet sur les lots fournis (aucun changement de prix). Un vrai système enregistrerait le prix unitaire dans la ligne de vente.
+
 ## Structure
 
 ```
 docker-compose.yml   serveur pg-novashop (PostgreSQL 18, port hôte 5434)
 pyproject.toml       dépendances Python, épinglées (uv.lock)
 dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
-sql/                 NN_*.sql rejouables : rôles, utilisateurs, schémas
+sql/                 NN_*.sql rejouables : rôles, utilisateurs, schémas, tables OLTP
+etl/                 ETL 1 : lecture, règles par fichier, chargement, journal, point d'entrée
 ops/                 amorçage, mots de passe, vérifications
 tests/unit/          tests unitaires (pytest, sans base)
 docs/                architecture
+data/                ignoré par git : lots CSV, etl_log.csv
 ```
 
 ## Qualité

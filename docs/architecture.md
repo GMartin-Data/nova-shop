@@ -41,6 +41,13 @@ flowchart LR
 | Séparable physiquement | les deux bases ne se lisent jamais l'une l'autre | passer à deux serveurs ne demanderait que de changer une chaîne de connexion | — |
 | Historisation | `dbt snapshot`, stratégie `check` sur les colonnes métier | imposé par le brief ; une version n'est créée que si une valeur change | stratégie `timestamp` sur `updated_at` |
 | Transformations Python | pandas | 5 000 lignes : un moteur distribué serait un surcoût sans bénéfice | PySpark |
+| Lecture des CSV | tout en texte (`dtype=str`, `keep_default_na=False`), puis typage explicite par les règles | `06000` garde son zéro ; un texte comme `NULL` ou `NA` reste une valeur, pas une donnée manquante | lecture typée par pandas : zéros perdus, une vingtaine de mots changés en vides sans avertissement |
+| Plusieurs défauts sur une ligne | un seul motif, le premier dans un ordre fixe et documenté (ventes : types → client et produit existants → date non future → montant) | certaines règles dépendent d'autres : un montant ne se contrôle pas sans prix connu ni quantité entière | tous les motifs : rejets en cascade, motifs absurdes |
+| Rejets | table `oltp.rejets` : lot, fichier, numéro de ligne, ligne brute en `jsonb`, motif ; clé unique `(lot, fichier, numero_ligne)` | la ligne d'origine se retrouve et s'interroge en SQL ; une relance n'ajoute aucun doublon | fichier CSV de rejets : ni requête, ni idempotence |
+| Chargement | upsert `insert … on conflict … do update … where (…) is distinct from (…)` ; ventes : insertion seule (`on conflict do nothing`) | une relance ne touche aucune ligne inchangée (idempotence prouvée : 0 écriture au rejeu) ; une vente n'est jamais modifiée | upsert sans garde : chaque relance réécrit tout et `date_traitement` perd son sens |
+| `date_traitement` | date du **dernier changement** de la ligne : posée à l'insertion, remise à jour seulement si une valeur change | dit dans quel lot les valeurs actuelles sont entrées ; même valeur dans le journal, qui se relie ainsi aux tables | date d'entrée figée (dirait « lot 1 » pour une adresse du lot 2) ; date de dernière exécution (ne dit rien) |
+| Contrôle des montants | `montant = quantite × prix` à 0,01 près, avec le prix **courant** de `oltp.produits` | seul prix disponible : l'OLTP ne garde pas d'historique | prix en vigueur à la date de la vente : introuvable ici (limite décrite dans le README) |
+| Vérification des types | pyright + `pandas-stubs`, dans pre-commit et la CI | moteur de Pylance (l'éditeur et la CI disent la même chose) ; refuse une requête SQL construite à partir de données (`LiteralString`) | mypy : accepte une requête construite par f-string |
 | Orchestration | Airflow 3, LocalExecutor | les tâches tournent sur la même machine ; ni file de messages ni workers à opérer | CeleryExecutor (Redis + workers) |
 | Alerte | webhook Discord | même mécanisme qu'un webhook Slack (une URL secrète, un `POST` JSON) sans application à créer | e-mail SMTP : identifiants d'un compte de messagerie à stocker |
 | Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
@@ -53,8 +60,8 @@ flowchart LR
 |---|---|---|---|
 | Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
 | Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | en place |
-| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | partiel : tables créées (`sql/20_oltp_tables.sql`), vides ; chargement par l'ETL 1 en phase 2 |
-| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | partiel : base et schéma vides, copie en phase 2 |
+| Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | en place : tables créées (`sql/20_oltp_tables.sql`), chargées par l'ETL 1 (lots 1 et 2) |
+| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | partiel : base et schéma vides, copie en phase 3 |
 | Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : schéma vide, snapshots en phase 3 |
 | Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | partiel : schéma vide, vues en phase 3 |
 | Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | partiel : schéma vide, flocon en phase 3 |
@@ -65,11 +72,26 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) | Python, pandas, psycopg | prévu |
+| ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) ; une transaction par fichier ; `python -m etl --lot lot1` | Python, pandas, psycopg | en place |
 | EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` | Python, psycopg | prévu |
 | Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : `dbt_project.yml` et connexion vérifiés, modèles en phase 3 |
-| Journal (`etl/`) | écrit `etl_log.csv` : une ligne par fichier et par étape (13 colonnes, statut `ok`, `skip` ou `error`) | Python | prévu |
+| Journal (`etl/journal.py`) | écrit `etl_log.csv` : une ligne par fichier et par étape (12 colonnes, statut `ok`, `skip` ou `error`) ; `lignes_traitees` = lignes lues, bilan détaillé dans `message` | Python (`csv`) | partiel : écrit par l'ETL 1 ; lignes de la copie vers l'OLAP et des modèles de l'entrepôt en phase 3 |
 | Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
+
+Chaîne d'un fichier dans l'ETL 1, en une transaction : le fichier est chargé en entier, rejets compris, ou pas du tout.
+
+```mermaid
+flowchart LR
+    F["fichier CSV<br/>lu en texte"] --> N["nettoyage<br/>sans rejet"]
+    N --> TY["typage"]
+    TY --> D["doublons"]
+    D --> V["validations"]
+    V -- "lignes valides" --> U["upsert avec garde<br/>ventes : insertion seule"]
+    TY -- "motif" --> R["oltp.rejets<br/>ligne brute"]
+    D -- "ventes contradictoires" --> R
+    V -- "motif" --> R
+    U --> J["etl_log.csv<br/>une ligne"]
+```
 
 ### 3.3 Orchestration
 
@@ -100,7 +122,7 @@ flowchart LR
 | Typage | vérification des types sur `etl/` et `tests/`, mode `standard` ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
 | CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | en place |
 | Protection de `main` | aucun push direct : tout passe par une PR, mergée seulement si la CI (`quality`) est verte ; merge commit seul, suppression et push forcé interdits | ruleset GitHub | en place |
-| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | partiel : pytest en place dans la CI ; règles ETL en phase 2, tests dbt et acceptation en phase 3 |
+| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | partiel : pytest dans la CI, règles ETL testées (lecture, règles par fichier, conversion des lignes, journal) ; tests de l'entrepôt et acceptation automatisée en phase 3 |
 
 ## 4. Modèle de données
 
@@ -133,7 +155,7 @@ erDiagram
         text telephone
         text adresse
         text ville
-        char code_postal
+        text code_postal
         date date_naissance
         timestamp updated_at
         timestamp date_traitement
@@ -147,7 +169,18 @@ erDiagram
         numeric montant
         timestamp date_traitement
     }
+    REJETS {
+        bigint rejet_id PK
+        text lot
+        text fichier
+        int numero_ligne
+        jsonb donnees
+        text motif
+        timestamp date_traitement
+    }
 ```
+
+`rejets` n'a pas de clé étrangère : une ligne rejetée n'a, par définition, pas sa place dans les autres tables. Les contraintes `check` des tables (prix et montant positifs, code postal à 5 chiffres, libellés non vides) doublent les règles de l'ETL : elles arrêteraient une ligne invalide qu'une règle aurait laissée passer.
 
 ### 4.2 OLAP (flocon)
 
