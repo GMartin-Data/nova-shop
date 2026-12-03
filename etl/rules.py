@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from decimal import Decimal
 
 import pandas as pd
+
+# An amount of money: 0, 1 or 2 decimals with a dot (49, 49.9, 49.90); numeric(10, 2) would
+# round a third decimal, so a third one is rejected rather than rounded.
+MONEY_PATTERN = r"[0-9]+(\.[0-9]{1,2})?"
 
 # A check: a boolean Series (True means "reject this row") and the motif to record.
 Check = tuple[pd.Series, str]
@@ -37,6 +42,30 @@ def is_integer_text(values: pd.Series) -> pd.Series:
         A boolean Series: True where the text is a non-negative integer.
     """
     return values.str.fullmatch(r"[0-9]+")
+
+
+def is_money_text(values: pd.Series) -> pd.Series:
+    """Tell which values are non-negative amounts with at most 2 decimals (a null is not).
+
+    Args:
+        values: Text values.
+
+    Returns:
+        A boolean Series: True where the text matches MONEY_PATTERN.
+    """
+    return values.str.fullmatch(MONEY_PATTERN)
+
+
+def to_decimal(values: pd.Series) -> pd.Series:
+    """Convert amounts checked by is_money_text to exact Decimal values, never floats.
+
+    Args:
+        values: Text values that all match MONEY_PATTERN.
+
+    Returns:
+        An object Series of Decimal.
+    """
+    return values.map(Decimal).astype(object)
 
 
 def parse_timestamp(values: pd.Series) -> pd.Series:

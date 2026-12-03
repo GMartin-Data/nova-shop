@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from decimal import Decimal
 
 import pandas as pd
 
-from etl.rules import deduplicate, is_integer_text, parse_timestamp, split_on_motif, strip_to_null
+from etl.rules import (
+    deduplicate,
+    is_integer_text,
+    is_money_text,
+    parse_timestamp,
+    split_on_motif,
+    strip_to_null,
+    to_decimal,
+)
 
 # Columns of produits.csv, in file order.
 CSV_COLUMNS = ("produit_id", "libelle", "categorie_id", "prix", "updated_at")
-
-# 0, 1 or 2 decimals with a dot (49, 49.9, 49.90): numeric(10, 2) would round a third one.
-PRIX_PATTERN = r"[0-9]+(\.[0-9]{1,2})?"
 
 
 def clean_produits(produits: pd.DataFrame) -> pd.DataFrame:
@@ -42,14 +46,14 @@ def type_produits(produits: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         [
             (~is_integer_text(produits["produit_id"]), "produit_id_invalide"),
             (~is_integer_text(produits["categorie_id"]), "categorie_id_invalide"),
-            (~produits["prix"].str.fullmatch(PRIX_PATTERN), "prix_invalide"),
+            (~is_money_text(produits["prix"]), "prix_invalide"),
             (parse_timestamp(produits["updated_at"]).isna(), "updated_at_invalide"),
         ],
     )
     typed = kept.assign(
         produit_id=kept["produit_id"].astype("int64"),
         categorie_id=kept["categorie_id"].astype("int64"),
-        prix=kept["prix"].map(Decimal).astype(object),  # exact, never a float
+        prix=to_decimal(kept["prix"]),  # exact, never a float
         updated_at=parse_timestamp(kept["updated_at"]),
     )
     return typed, rejects
