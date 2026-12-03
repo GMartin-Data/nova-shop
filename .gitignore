@@ -8,6 +8,7 @@ data/
 # Personal working files (they point outside the repository)
 CLAUDE.md
 progress.md
+tasks/
 
 # Python
 .venv/
