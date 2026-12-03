@@ -134,9 +134,11 @@ Une ligne par fichier et par exécution, avec les 12 colonnes du brief (`date_tr
 
 Dans les tables `oltp`, `date_traitement` est la date du **dernier changement** de la ligne : posée à l'insertion, remise à jour seulement si une valeur change. Pour une ligne jamais modifiée, c'est sa date d'entrée ; pour une ligne modifiée, la date du lot qui a apporté ses valeurs actuelles. `updated_at` est le temps de la source ; `date_traitement`, celui de la chaîne.
 
-### Limite connue : le contrôle des montants
+### Limites connues
 
-`montant` doit valoir `quantite × prix` à 0,01 près, avec le prix **actuel** de `oltp.produits` : la base de production ne garde pas l'historique des prix. Si le prix d'un produit changeait dans un lot futur, ses anciennes ventes, redonnées à chaque lot, seraient contrôlées au nouveau prix et rejetées à tort. Sans effet sur les lots fournis (aucun changement de prix). Un vrai système enregistrerait le prix unitaire dans la ligne de vente.
+**Contrôle des montants.** `montant` doit valoir `quantite × prix` à 0,01 près, avec le prix **actuel** de `oltp.produits` : la base de production ne garde pas l'historique des prix. Si le prix d'un produit changeait dans un lot futur, ses anciennes ventes, redonnées à chaque lot, seraient contrôlées au nouveau prix et rejetées à tort. Sans effet sur les lots fournis (aucun changement de prix). Un vrai système enregistrerait le prix unitaire dans la ligne de vente.
+
+**Vente corrigée par la source.** Une vente déjà chargée n'est jamais modifiée ni comparée (`on conflict do nothing`) : si un lot futur la redonnait avec d'autres valeurs, l'écart passerait inaperçu et le journal la compterait parmi les `inchangées`. Sans effet sur les lots fournis (le lot 2 est le premier à contenir des ventes). Un vrai système comparerait la vente reçue à celle en base et rejetterait l'écart.
 
 ## Structure
 
