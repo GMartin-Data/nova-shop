@@ -8,6 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+# The three statuses of the brief.
+Statut = Literal["ok", "skip", "error"]
+
 # The 12 columns of the brief, in this order.
 COLUMNS = (
     "date_traitement",
@@ -43,7 +46,7 @@ class JournalLine:
     heure_fin: datetime
     lignes_traitees: int
     lignes_rejetees: int
-    statut: Literal["ok", "skip", "error"]
+    statut: Statut
     message: str
 
 
