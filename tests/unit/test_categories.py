@@ -50,6 +50,7 @@ def test_valid_line_is_typed() -> None:
         ({"categorie_id": ""}, "categorie_id_invalide"),
         ({"categorie_id": "abc"}, "categorie_id_invalide"),
         ({"categorie_id": "1.5"}, "categorie_id_invalide"),
+        ({"categorie_id": "2147483648"}, "categorie_id_invalide"),  # beyond integer
         ({"updated_at": ""}, "updated_at_invalide"),
         ({"updated_at": "10/01/2024 08:00:00"}, "updated_at_invalide"),
     ],
@@ -59,6 +60,13 @@ def test_unconvertible_line_is_rejected(overrides: dict[str, str], motif: str) -
 
     assert typed.empty
     assert rejects["motif"].tolist() == [motif]
+
+
+def test_largest_categorie_id_of_the_column_type_is_typed() -> None:
+    typed, rejects = type_categories(cleaned(raw_categorie(categorie_id="2147483647")))
+
+    assert rejects.empty
+    assert typed.iloc[0]["categorie_id"] == 2147483647
 
 
 def test_most_recent_category_wins() -> None:

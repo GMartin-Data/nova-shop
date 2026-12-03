@@ -71,6 +71,10 @@ def test_prix_becomes_an_exact_decimal(raw: str, expected: str) -> None:
         ({"prix": "12.345"}, "prix_invalide"),  # rejected, not rounded
         ({"prix": "-5.00"}, "prix_invalide"),
         ({"updated_at": "2024-01-10"}, "updated_at_invalide"),
+        # Beyond the column types: integer up to 2147483647, numeric(10, 2) up to 99999999.99.
+        ({"produit_id": "2147483648"}, "produit_id_invalide"),
+        ({"categorie_id": "2147483648"}, "categorie_id_invalide"),
+        ({"prix": "100000000"}, "prix_invalide"),
     ],
 )
 def test_unconvertible_line_is_rejected(overrides: dict[str, str], motif: str) -> None:
@@ -78,6 +82,15 @@ def test_unconvertible_line_is_rejected(overrides: dict[str, str], motif: str) -
 
     assert kept.empty
     assert rejects["motif"].tolist() == [motif]
+
+
+def test_largest_values_of_the_column_types_are_typed() -> None:
+    row = typed(
+        raw_produit(produit_id="2147483647", categorie_id="2147483647", prix="99999999.99")
+    ).iloc[0]
+
+    assert (row["produit_id"], row["categorie_id"]) == (2147483647, 2147483647)
+    assert row["prix"] == Decimal("99999999.99")
 
 
 def test_most_recent_product_wins() -> None:

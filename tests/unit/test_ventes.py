@@ -79,6 +79,13 @@ def test_valid_line_is_typed() -> None:
         ({"montant": "25,00"}, "montant_invalide"),
         ({"montant": "25.001"}, "montant_invalide"),
         ({"montant": "-25.00"}, "montant_invalide"),
+        # Beyond the column types: integer up to 2147483647, numeric(10, 2) up to 99999999.99.
+        ({"vente_id": "2147483648"}, "vente_id_invalide"),
+        ({"vente_id": "99999999999999999999"}, "vente_id_invalide"),  # beyond int64 too
+        ({"client_id": "2147483648"}, "client_id_invalide"),
+        ({"produit_id": "2147483648"}, "produit_id_invalide"),
+        ({"quantite": "2147483648"}, "quantite_invalide"),
+        ({"montant": "100000000.00"}, "montant_invalide"),
     ],
 )
 def test_unconvertible_line_is_rejected(overrides: dict[str, str], motif: str) -> None:
@@ -86,6 +93,22 @@ def test_unconvertible_line_is_rejected(overrides: dict[str, str], motif: str) -
 
     assert kept.empty
     assert rejects["motif"].tolist() == [motif]
+
+
+def test_largest_values_of_the_column_types_are_typed() -> None:
+    largest = "2147483647"
+    row = typed(
+        raw_vente(
+            vente_id=largest,
+            client_id=largest,
+            produit_id=largest,
+            quantite=largest,
+            montant="99999999.99",
+        )
+    ).iloc[0]
+
+    assert row["vente_id"] == 2147483647
+    assert row["montant"] == Decimal("99999999.99")
 
 
 # Duplicates

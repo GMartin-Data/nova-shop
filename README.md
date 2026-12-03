@@ -110,6 +110,8 @@ Une ligne refusée va dans `oltp.rejets` avec sa **ligne brute** (`donnees`, en 
 | `clients.csv` | `client_id_invalide`, `updated_at_invalide`, `date_naissance_invalide`, `nom_manquant`, `prenom_manquant`, `email_invalide`, `code_postal_invalide` |
 | `ventes.csv` | `vente_id_invalide`, `date_vente_invalide`, `client_id_invalide`, `produit_id_invalide`, `quantite_invalide`, `montant_invalide`, `vente_contradictoire`, `client_inconnu`, `produit_inconnu`, `date_future`, `montant_incoherent` |
 
+Les valeurs sont bornées aux types des colonnes : identifiants et quantités à 2 147 483 647 (`integer`), prix et montants à 99 999 999,99 (`numeric(10, 2)`). Une valeur plus grande est rejetée avec le motif `…_invalide` de sa colonne, au lieu d'être refusée par la base, ce qui annulerait tout le fichier.
+
 ```sql
 -- psql -d novashop_oltp
 select fichier, numero_ligne, motif, donnees ->> 'email' as email_lu

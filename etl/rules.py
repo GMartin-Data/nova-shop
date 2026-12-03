@@ -7,9 +7,14 @@ from decimal import Decimal
 
 import pandas as pd
 
-# An amount of money: 0, 1 or 2 decimals with a dot (49, 49.9, 49.90); numeric(10, 2) would
-# round a third decimal, so a third one is rejected rather than rounded.
-MONEY_PATTERN = r"[0-9]+(\.[0-9]{1,2})?"
+# Largest value of a PostgreSQL integer column: a bigger identifier or quantity is rejected
+# here, rather than refused by the database, which would cancel the whole file.
+INTEGER_MAX = 2_147_483_647
+
+# An amount of money: up to 8 digits before the dot, as numeric(10, 2) holds 99999999.99 at
+# most; 0, 1 or 2 decimals (49, 49.9, 49.90). numeric(10, 2) would round a third decimal, so a
+# third one is rejected rather than rounded.
+MONEY_PATTERN = r"[0-9]{1,8}(\.[0-9]{1,2})?"
 
 # A check: a boolean Series (True means "reject this row") and the motif to record.
 Check = tuple[pd.Series, str]
@@ -33,15 +38,17 @@ def strip_to_null(frame: pd.DataFrame, columns: Iterable[str]) -> pd.DataFrame:
 
 
 def is_integer_text(values: pd.Series) -> pd.Series:
-    """Tell which values are made of digits only (a null is not).
+    """Tell which values are made of digits only and fit an integer column (a null does not).
 
     Args:
         values: Text values.
 
     Returns:
-        A boolean Series: True where the text is a non-negative integer.
+        A boolean Series: True where the text is an integer from 0 to INTEGER_MAX.
     """
-    return values.str.fullmatch(r"[0-9]+")
+    # 10 digits at most first: the conversion below can then never overflow.
+    digits = values.str.fullmatch(r"[0-9]{1,10}")
+    return digits & (pd.to_numeric(values.where(digits), errors="coerce") <= INTEGER_MAX)
 
 
 def is_money_text(values: pd.Series) -> pd.Series:

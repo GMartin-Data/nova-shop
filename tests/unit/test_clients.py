@@ -95,12 +95,19 @@ def test_client_id_becomes_an_integer_column() -> None:
     assert pd.api.types.is_integer_dtype(typed["client_id"])
 
 
-@pytest.mark.parametrize("client_id", ["", "abc", "1.5", "-3"])
+@pytest.mark.parametrize("client_id", ["", "abc", "1.5", "-3", "2147483648"])  # last: > integer
 def test_invalid_client_id_is_rejected(client_id: str) -> None:
     typed, rejects = type_clients(cleaned(raw_client(client_id=client_id)))
 
     assert typed.empty
     assert rejects["motif"].tolist() == ["client_id_invalide"]
+
+
+def test_largest_client_id_of_the_column_type_is_typed() -> None:
+    typed, rejects = type_clients(cleaned(raw_client(client_id="2147483647")))
+
+    assert rejects.empty
+    assert typed.iloc[0]["client_id"] == 2147483647
 
 
 @pytest.mark.parametrize(

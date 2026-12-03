@@ -52,7 +52,14 @@ def type_ventes(ventes: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             (parse_date(ventes["date_vente"]).isna(), "date_vente_invalide"),
             (~is_integer_text(ventes["client_id"]), "client_id_invalide"),
             (~is_integer_text(ventes["produit_id"]), "produit_id_invalide"),
-            (~ventes["quantite"].str.fullmatch(r"[1-9][0-9]*"), "quantite_invalide"),  # above 0
+            (
+                # Above 0 (no leading zero), and within an integer column.
+                ~(
+                    is_integer_text(ventes["quantite"])
+                    & ventes["quantite"].str.fullmatch(r"[1-9][0-9]*")
+                ),
+                "quantite_invalide",
+            ),
             (~is_money_text(ventes["montant"]), "montant_invalide"),
         ],
     )
