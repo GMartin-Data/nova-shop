@@ -27,6 +27,8 @@ CLIENT_COLUMNS = (
 
 # The guard (where ... is distinct from ...) skips unchanged clients: their date_traitement
 # keeps the date of their last real change. date_traitement itself is never compared.
+# The updated_at condition never lets an older version overwrite a newer one: replaying an
+# older batch writes nothing. On an equal updated_at with other values, the file wins.
 UPSERT_CLIENTS = """
 insert into oltp.clients as existing (
     client_id, nom, prenom, email, telephone, adresse, ville, code_postal,
@@ -51,6 +53,7 @@ where (
     excluded.nom, excluded.prenom, excluded.email, excluded.telephone, excluded.adresse,
     excluded.ville, excluded.code_postal, excluded.date_naissance, excluded.updated_at
 )
+and excluded.updated_at >= existing.updated_at
 """
 
 
@@ -135,7 +138,8 @@ def upsert_clients(conn: psycopg.Connection, clients: pd.DataFrame, now: datetim
 CATEGORIE_COLUMNS = ("categorie_id", "libelle", "updated_at")
 PRODUIT_COLUMNS = ("produit_id", "libelle", "categorie_id", "prix", "updated_at")
 
-# Same guard as for clients: an unchanged row keeps its date_traitement.
+# Same guard as for clients: an unchanged row keeps its date_traitement, an older version
+# never overwrites a newer one.
 UPSERT_CATEGORIES = """
 insert into oltp.categories as existing (categorie_id, libelle, updated_at, date_traitement)
 values (%s, %s, %s, %s)
@@ -145,6 +149,7 @@ on conflict (categorie_id) do update set
     date_traitement = excluded.date_traitement
 where (existing.libelle, existing.updated_at)
     is distinct from (excluded.libelle, excluded.updated_at)
+    and excluded.updated_at >= existing.updated_at
 """
 
 UPSERT_PRODUITS = """
@@ -160,6 +165,7 @@ on conflict (produit_id) do update set
     date_traitement = excluded.date_traitement
 where (existing.libelle, existing.categorie_id, existing.prix, existing.updated_at)
     is distinct from (excluded.libelle, excluded.categorie_id, excluded.prix, excluded.updated_at)
+    and excluded.updated_at >= existing.updated_at
 """
 
 

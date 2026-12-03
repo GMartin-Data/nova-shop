@@ -95,7 +95,7 @@ uv run python -m etl --help                         # chemins des données et du
 - Connexion par les variables standard de libpq ; le mot de passe vient de `~/.pgpass`.
 - Les fichiers sont chargés dans l'ordre des clés étrangères (les produits ont besoin des catégories, les ventes des clients et des prix), chacun dans **une transaction** : chargé entièrement, rejets compris, ou pas du tout.
 - Au premier échec : ligne `error` au journal, arrêt, code de sortie 1 (les fichiers suivants dépendent des précédents). Un fichier absent donne `skip` s'il s'agit de `ventes.csv` (absent du lot 1) et `error` sinon.
-- **Relancer un lot ne change rien** : une ligne inchangée n'est pas réécrite (upsert avec garde `is distinct from`), une vente déjà chargée est ignorée (une vente n'est jamais modifiée).
+- **Relancer un lot ne change rien** : une ligne inchangée n'est pas réécrite (upsert avec garde `is distinct from`), une vente déjà chargée est ignorée (une vente n'est jamais modifiée). Relancer un lot **plus ancien** n'écrase pas des valeurs plus récentes : une ligne n'est écrite que si son `updated_at` est au moins égal à celui de la base.
 
 ### Ce que fait l'ETL
 
