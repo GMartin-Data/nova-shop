@@ -10,9 +10,17 @@ import pandas as pd
 
 from etl.categories import clean_categories, type_categories
 from etl.clients import clean_clients, deduplicate_clients, type_clients, validate_clients
-from etl.oltp import CATEGORIE_COLUMNS, PRODUIT_COLUMNS, client_rows, plain_rows, rejet_rows
+from etl.oltp import (
+    CATEGORIE_COLUMNS,
+    PRODUIT_COLUMNS,
+    client_rows,
+    plain_rows,
+    rejet_rows,
+    vente_rows,
+)
 from etl.produits import clean_produits, type_produits
 from etl.reading import read_batch_file
+from etl.ventes import clean_ventes, type_ventes
 
 HEADER = "client_id,nom,prenom,email,telephone,adresse,ville,code_postal,date_naissance,updated_at"
 FULL_LINE = (
@@ -161,3 +169,21 @@ def test_plain_rows_turn_missing_values_into_none() -> None:
     frame = pd.DataFrame({"a": pd.Series(["x", None], dtype="str"), "b": [1.5, None]})
 
     assert plain_rows(frame, ("a", "b"), NOW) == [("x", 1.5, NOW), (None, None, NOW)]
+
+
+def test_sale_row_has_a_date_and_an_exact_amount() -> None:
+    raw = {
+        "vente_id": "1000",
+        "date_vente": "2025-06-01",
+        "client_id": "1",
+        "produit_id": "10",
+        "quantite": "3",
+        "montant": "149.7",
+    }
+    typed, _ = type_ventes(clean_ventes(numbered(raw)))
+
+    (row,) = vente_rows(typed, NOW)
+
+    assert row == (1000, date(2025, 6, 1), 1, 10, 3, Decimal("149.7"), NOW)
+    # type(...) is: a date, not a datetime (a datetime is also a date).
+    assert [type(value) for value in row] == [int, date, int, int, int, Decimal, datetime]

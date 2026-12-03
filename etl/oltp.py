@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import LiteralString
 
 import pandas as pd
@@ -213,3 +214,55 @@ def existing_categorie_ids(conn: psycopg.Connection) -> set[int]:
         The categorie_id values of oltp.categories.
     """
     return {row[0] for row in conn.execute("select categorie_id from oltp.categories")}
+
+
+# Columns of oltp.ventes filled from the file, in the order of INSERT_VENTES.
+VENTE_COLUMNS = ("vente_id", "date_vente", "client_id", "produit_id", "quantite", "montant")
+
+# A sale is never modified: no update, no guard. Replaying a batch inserts nothing.
+INSERT_VENTES = """
+insert into oltp.ventes (
+    vente_id, date_vente, client_id, produit_id, quantite, montant, date_traitement
+)
+values (%s, %s, %s, %s, %s, %s, %s)
+on conflict (vente_id) do nothing
+"""
+
+
+def vente_rows(ventes: pd.DataFrame, now: datetime) -> list[tuple[object, ...]]:
+    """Convert valid sales to rows of plain Python values, in the order of INSERT_VENTES.
+
+    Args:
+        ventes: Typed, deduplicated, valid sales.
+        now: The date_traitement of this run.
+
+    Returns:
+        One tuple per sale; date_vente is a date, montant a Decimal.
+    """
+    # A date, not a midnight timestamp; plain_rows does the rest.
+    dated = ventes.assign(date_vente=ventes["date_vente"].dt.date)
+    return plain_rows(dated, VENTE_COLUMNS, now)
+
+
+def existing_client_ids(conn: psycopg.Connection) -> set[int]:
+    """Read the clients present in the database, for the client_inconnu check.
+
+    Args:
+        conn: An open connection, after the clients of the batch are written.
+
+    Returns:
+        The client_id values of oltp.clients.
+    """
+    return {row[0] for row in conn.execute("select client_id from oltp.clients")}
+
+
+def current_prix(conn: psycopg.Connection) -> dict[int, Decimal]:
+    """Read the current price of every product, for the produit_inconnu and montant checks.
+
+    Args:
+        conn: An open connection, after the products of the batch are written.
+
+    Returns:
+        produit_id -> prix (psycopg reads numeric as Decimal).
+    """
+    return {row[0]: row[1] for row in conn.execute("select produit_id, prix from oltp.produits")}
