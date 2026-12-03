@@ -14,7 +14,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Type declarations for pandas, on the same minor version as pandas.
+    "pandas-stubs>=3.1,<3.2",
     "pre-commit>=4",
+    # Exact pin: a new pyright release can add checks. [nodejs] bundles its Node.js runtime.
+    "pyright[nodejs]==1.1.414",
     "pytest>=9",
 ]
 
@@ -28,3 +32,11 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 # The etl package lives at the repository root and is not installed: make it importable.
 pythonpath = ["."]
+
+[tool.pyright]
+# The engine of Pylance: the editor and the gate report the same errors.
+include = ["etl", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
