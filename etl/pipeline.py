@@ -68,6 +68,14 @@ def record_rejects(
 ) -> int:
     """Replace the rejects of this batch file in oltp.rejets with those of every rule step.
 
+    Args:
+        conn: An open connection; the caller commits.
+        raw: The lines as read from the file, for the raw text of each reject.
+        rejects: The rejects of each rule step, with numero_ligne and motif.
+        lot: The batch, for example "lot2".
+        fichier: The file name, for example "clients.csv".
+        now: The date_traitement of this run.
+
     Returns:
         The number of rejected lines.
     """
@@ -77,7 +85,17 @@ def record_rejects(
 
 
 def load_categories(conn: psycopg.Connection, path: Path, lot: str, now: datetime) -> Bilan:
-    """Load categories.csv into oltp.categories."""
+    """Load categories.csv into oltp.categories.
+
+    Args:
+        conn: An open connection, inside the transaction of the file.
+        path: The categories.csv file of the batch.
+        lot: The batch, for example "lot2".
+        now: The date_traitement of this run.
+
+    Returns:
+        What happened to the lines of the file.
+    """
     raw = read_batch_file(path)
     typed, type_rejects = type_categories(clean_categories(raw))
     deduplicated = deduplicate_categories(typed)
@@ -88,7 +106,17 @@ def load_categories(conn: psycopg.Connection, path: Path, lot: str, now: datetim
 
 
 def load_produits(conn: psycopg.Connection, path: Path, lot: str, now: datetime) -> Bilan:
-    """Load produits.csv into oltp.produits, against the categories in the database."""
+    """Load produits.csv into oltp.produits, against the categories in the database.
+
+    Args:
+        conn: An open connection, inside the transaction of the file.
+        path: The produits.csv file of the batch.
+        lot: The batch, for example "lot2".
+        now: The date_traitement of this run.
+
+    Returns:
+        What happened to the lines of the file.
+    """
     raw = read_batch_file(path)
     typed, type_rejects = type_produits(clean_produits(raw))
     deduplicated = deduplicate_produits(typed)
@@ -99,7 +127,17 @@ def load_produits(conn: psycopg.Connection, path: Path, lot: str, now: datetime)
 
 
 def load_clients(conn: psycopg.Connection, path: Path, lot: str, now: datetime) -> Bilan:
-    """Load clients.csv into oltp.clients."""
+    """Load clients.csv into oltp.clients.
+
+    Args:
+        conn: An open connection, inside the transaction of the file.
+        path: The clients.csv file of the batch.
+        lot: The batch, for example "lot2".
+        now: The date_traitement of this run.
+
+    Returns:
+        What happened to the lines of the file.
+    """
     raw = read_batch_file(path)
     typed, type_rejects = type_clients(clean_clients(raw))
     deduplicated = deduplicate_clients(typed)
@@ -110,7 +148,17 @@ def load_clients(conn: psycopg.Connection, path: Path, lot: str, now: datetime) 
 
 
 def load_ventes(conn: psycopg.Connection, path: Path, lot: str, now: datetime) -> Bilan:
-    """Load ventes.csv into oltp.ventes, against the clients and prices in the database."""
+    """Load ventes.csv into oltp.ventes, against the clients and prices in the database.
+
+    Args:
+        conn: An open connection, inside the transaction of the file.
+        path: The ventes.csv file of the batch.
+        lot: The batch, for example "lot2".
+        now: The date_traitement of this run; its day is the limit of date_future.
+
+    Returns:
+        What happened to the lines of the file.
+    """
     raw = read_batch_file(path)
     typed, type_rejects = type_ventes(clean_ventes(raw))
     kept, duplicate_rejects = deduplicate_ventes(typed)

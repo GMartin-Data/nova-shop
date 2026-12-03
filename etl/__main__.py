@@ -17,7 +17,14 @@ from etl.pipeline import STEPS, run_step
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Read the command line."""
+    """Read the command line.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        The parsed options: lot, fichier, data_dir, journal, pipeline.
+    """
     parser = argparse.ArgumentParser(prog="python -m etl", description="ETL 1: CSV batch to OLTP.")
     parser.add_argument("--lot", required=True, help="batch folder under --data-dir, e.g. lot1")
     parser.add_argument(
@@ -33,6 +40,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Load a batch; stop at the first failing file.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
 
     Returns:
         0 when every step is ok or skip, 1 after a failure (already journaled).
