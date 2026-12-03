@@ -1,14 +1,17 @@
-"""Conversion of typed clients to database rows, without a database (synthetic CSV lines)."""
+"""Conversion of typed rows to database rows, without a database (synthetic lines)."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
 
+from etl.categories import clean_categories, type_categories
 from etl.clients import clean_clients, deduplicate_clients, type_clients, validate_clients
-from etl.oltp import client_rows, rejet_rows
+from etl.oltp import CATEGORIE_COLUMNS, PRODUIT_COLUMNS, client_rows, plain_rows, rejet_rows
+from etl.produits import clean_produits, type_produits
 from etl.reading import read_batch_file
 
 HEADER = "client_id,nom,prenom,email,telephone,adresse,ville,code_postal,date_naissance,updated_at"
@@ -121,3 +124,40 @@ def test_no_reject_gives_no_row(tmp_path: Path) -> None:
     raw, rejects = raw_and_rejects(tmp_path, FULL_LINE)
 
     assert rejet_rows(raw, rejects, "lot2", "clients.csv", NOW) == []
+
+
+def numbered(row: dict[str, str]) -> pd.DataFrame:
+    """One raw line as read from a file: text values, line 2."""
+    return pd.DataFrame([row]).assign(numero_ligne=2)
+
+
+def test_category_row_holds_plain_python_types() -> None:
+    raw = {"categorie_id": "7", "libelle": "Sport", "updated_at": "2024-01-10 08:00:00"}
+    typed, _ = type_categories(clean_categories(numbered(raw)))
+
+    (row,) = plain_rows(typed, CATEGORIE_COLUMNS, NOW)
+
+    assert row == (7, "Sport", datetime(2024, 1, 10, 8, 0), NOW)
+    assert [type(value) for value in row] == [int, str, datetime, datetime]
+
+
+def test_product_row_keeps_the_exact_decimal_price() -> None:
+    raw = {
+        "produit_id": "10",
+        "libelle": "Bol",
+        "categorie_id": "1",
+        "prix": "49.9",
+        "updated_at": "2024-01-10 08:00:00",
+    }
+    typed, _ = type_produits(clean_produits(numbered(raw)))
+
+    (row,) = plain_rows(typed, PRODUIT_COLUMNS, NOW)
+
+    assert row == (10, "Bol", 1, Decimal("49.9"), datetime(2024, 1, 10, 8, 0), NOW)
+    assert [type(value) for value in row] == [int, str, int, Decimal, datetime, datetime]
+
+
+def test_plain_rows_turn_missing_values_into_none() -> None:
+    frame = pd.DataFrame({"a": pd.Series(["x", None], dtype="str"), "b": [1.5, None]})
+
+    assert plain_rows(frame, ("a", "b"), NOW) == [("x", 1.5, NOW), (None, None, NOW)]

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
+from typing import LiteralString
 
 import pandas as pd
 import psycopg
@@ -109,13 +111,9 @@ def client_rows(clients: pd.DataFrame, now: datetime) -> list[tuple[object, ...]
     Returns:
         One tuple per client: int, str, date, datetime or None (never a pandas value).
     """
-    frame = clients.loc[:, list(CLIENT_COLUMNS)].assign(
-        date_naissance=clients["date_naissance"].dt.date,  # a date, not a midnight timestamp
-        updated_at=clients["updated_at"].dt.to_pydatetime(),  # datetime, not pandas Timestamp
-    )
-    # object: numpy integers become int; then NaN and NaT become None, which psycopg sends as NULL.
-    plain = frame.astype(object).where(frame.notna(), None)
-    return [(*values, now) for values in plain.itertuples(index=False)]
+    # A date, not a midnight timestamp; plain_rows does the rest.
+    dated = clients.assign(date_naissance=clients["date_naissance"].dt.date)
+    return plain_rows(dated, CLIENT_COLUMNS, now)
 
 
 def upsert_clients(conn: psycopg.Connection, clients: pd.DataFrame, now: datetime) -> int:
@@ -129,6 +127,89 @@ def upsert_clients(conn: psycopg.Connection, clients: pd.DataFrame, now: datetim
     Returns:
         The number of clients written (inserted or updated); unchanged ones are not counted.
     """
+    return write_rows(conn, UPSERT_CLIENTS, client_rows(clients, now))
+
+
+# Columns of oltp.categories and oltp.produits filled from the files, in statement order.
+CATEGORIE_COLUMNS = ("categorie_id", "libelle", "updated_at")
+PRODUIT_COLUMNS = ("produit_id", "libelle", "categorie_id", "prix", "updated_at")
+
+# Same guard as for clients: an unchanged row keeps its date_traitement.
+UPSERT_CATEGORIES = """
+insert into oltp.categories as existing (categorie_id, libelle, updated_at, date_traitement)
+values (%s, %s, %s, %s)
+on conflict (categorie_id) do update set
+    libelle = excluded.libelle,
+    updated_at = excluded.updated_at,
+    date_traitement = excluded.date_traitement
+where (existing.libelle, existing.updated_at)
+    is distinct from (excluded.libelle, excluded.updated_at)
+"""
+
+UPSERT_PRODUITS = """
+insert into oltp.produits as existing (
+    produit_id, libelle, categorie_id, prix, updated_at, date_traitement
+)
+values (%s, %s, %s, %s, %s, %s)
+on conflict (produit_id) do update set
+    libelle = excluded.libelle,
+    categorie_id = excluded.categorie_id,
+    prix = excluded.prix,
+    updated_at = excluded.updated_at,
+    date_traitement = excluded.date_traitement
+where (existing.libelle, existing.categorie_id, existing.prix, existing.updated_at)
+    is distinct from (excluded.libelle, excluded.categorie_id, excluded.prix, excluded.updated_at)
+"""
+
+
+def plain_rows(
+    frame: pd.DataFrame, columns: Sequence[str], now: datetime
+) -> list[tuple[object, ...]]:
+    """Convert rows to plain Python values for psycopg, with now added at the end of each row.
+
+    Args:
+        frame: Typed rows.
+        columns: The columns to send, in the order of the statement.
+        now: The date_traitement of this run.
+
+    Returns:
+        One tuple per row: int, str, Decimal, date, datetime or None (never a pandas value).
+    """
+    selected = frame.loc[:, list(columns)]
+    timestamps = selected.select_dtypes("datetime").columns
+    # datetime, not pandas Timestamp
+    selected = selected.assign(**{name: selected[name].dt.to_pydatetime() for name in timestamps})
+    # object: numpy integers become int; then NaN and NaT become None, which psycopg sends as NULL.
+    plain = selected.astype(object).where(selected.notna(), None)
+    return [(*values, now) for values in plain.itertuples(index=False)]
+
+
+def write_rows(
+    conn: psycopg.Connection, statement: LiteralString, rows: list[tuple[object, ...]]
+) -> int:
+    """Run an insert or upsert statement once per row.
+
+    Args:
+        conn: An open connection; the caller commits.
+        statement: The SQL statement, with one placeholder per value; a LiteralString
+            (written in the code, never built from data), as psycopg requires.
+        rows: Rows of plain Python values.
+
+    Returns:
+        The number of rows written; rows skipped by a guard or a conflict are not counted.
+    """
     with conn.cursor() as cursor:
-        cursor.executemany(UPSERT_CLIENTS, client_rows(clients, now))
+        cursor.executemany(statement, rows)
         return cursor.rowcount
+
+
+def existing_categorie_ids(conn: psycopg.Connection) -> set[int]:
+    """Read the categories present in the database, for the categorie_inconnue check.
+
+    Args:
+        conn: An open connection, after the categories of the batch are written.
+
+    Returns:
+        The categorie_id values of oltp.categories.
+    """
+    return {row[0] for row in conn.execute("select categorie_id from oltp.categories")}
