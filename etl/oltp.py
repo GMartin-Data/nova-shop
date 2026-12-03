@@ -57,11 +57,25 @@ and excluded.updated_at >= existing.updated_at
 """
 
 
-# A rejected line is kept once per batch and file: replaying a batch adds no duplicate.
-INSERT_REJETS = """
-insert into oltp.rejets (lot, fichier, numero_ligne, donnees, motif, date_traitement)
+# oltp.rejets holds, for a batch and file, the rejects of its last run. Same guard as the
+# other tables: a line rejected again with the same text and motif keeps its date_traitement.
+UPSERT_REJETS = """
+insert into oltp.rejets as existing (
+    lot, fichier, numero_ligne, donnees, motif, date_traitement
+)
 values (%s, %s, %s, %s, %s, %s)
-on conflict (lot, fichier, numero_ligne) do nothing
+on conflict (lot, fichier, numero_ligne) do update set
+    donnees = excluded.donnees,
+    motif = excluded.motif,
+    date_traitement = excluded.date_traitement
+where (existing.donnees, existing.motif) is distinct from (excluded.donnees, excluded.motif)
+"""
+
+# Lines of this batch and file no longer rejected by this run. The cast types an empty list;
+# "<> all" of an empty array is true, so a run without rejects deletes them all.
+DELETE_OBSOLETE_REJETS = """
+delete from oltp.rejets
+where lot = %s and fichier = %s and numero_ligne <> all(%s::integer[])
 """
 
 
@@ -89,20 +103,25 @@ def rejet_rows(
     ]
 
 
-def insert_rejets(conn: psycopg.Connection, rows: list[tuple[object, ...]]) -> int:
-    """Insert reject rows; a line already rejected for this batch and file is skipped.
+def sync_rejets(
+    conn: psycopg.Connection, lot: str, fichier: str, rows: list[tuple[object, ...]]
+) -> None:
+    """Make oltp.rejets hold the rejects of this run for one batch file.
+
+    A line no longer rejected is deleted; a line rejected with another motif is updated; a
+    line rejected again unchanged keeps its date_traitement.
 
     Args:
         conn: An open connection; the caller commits.
-        rows: Rows built by rejet_rows.
-
-    Returns:
-        The number of rejects inserted.
+        lot: The batch, for example "lot2".
+        fichier: The file name, for example "ventes.csv".
+        rows: Rows built by rejet_rows for this batch and file; empty when nothing is rejected.
     """
     with conn.cursor() as cursor:
+        numeros = [row[2] for row in rows]
+        cursor.execute(DELETE_OBSOLETE_REJETS, (lot, fichier, numeros))
         # Jsonb: psycopg sends the dict as a jsonb value.
-        cursor.executemany(INSERT_REJETS, [(*row[:3], Jsonb(row[3]), *row[4:]) for row in rows])
-        return cursor.rowcount
+        cursor.executemany(UPSERT_REJETS, [(*row[:3], Jsonb(row[3]), *row[4:]) for row in rows])
 
 
 def client_rows(clients: pd.DataFrame, now: datetime) -> list[tuple[object, ...]]:

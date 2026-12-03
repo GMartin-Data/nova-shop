@@ -101,7 +101,7 @@ uv run python -m etl --help                         # chemins des données et du
 
 Pour chaque fichier : lecture **tout en texte** (`06000` garde son zéro, un texte comme `NULL` reste une valeur), nettoyage (espaces, valeur vide → `NULL`, nom en majuscules, prénom en initiales, e-mail en minuscules), typage, dédoublonnage (la version la plus récente selon `updated_at`), validations, puis chargement.
 
-Une ligne refusée va dans `oltp.rejets` avec sa **ligne brute** (`donnees`, en `jsonb`) et **un seul motif** : le premier défaut trouvé, dans un ordre fixe.
+Une ligne refusée va dans `oltp.rejets` avec sa **ligne brute** (`donnees`, en `jsonb`) et **un seul motif** : le premier défaut trouvé, dans un ordre fixe. Pour chaque lot et chaque fichier, la table garde les rejets de la **dernière exécution** : une ligne qui passe à la relance (règle corrigée, fichier lancé avant ceux dont il dépend) en sort, un rejet inchangé garde sa date.
 
 | Fichier | Motifs, dans l'ordre des contrôles |
 |---|---|

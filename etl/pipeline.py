@@ -28,9 +28,9 @@ from etl.oltp import (
     current_prix,
     existing_categorie_ids,
     existing_client_ids,
-    insert_rejets,
     plain_rows,
     rejet_rows,
+    sync_rejets,
     upsert_clients,
     vente_rows,
     write_rows,
@@ -66,13 +66,13 @@ def record_rejects(
     fichier: str,
     now: datetime,
 ) -> int:
-    """Write the rejects of every rule step to oltp.rejets, with the raw text of each line.
+    """Replace the rejects of this batch file in oltp.rejets with those of every rule step.
 
     Returns:
         The number of rejected lines.
     """
     every = pd.concat([frame[["numero_ligne", "motif"]] for frame in rejects])
-    insert_rejets(conn, rejet_rows(raw, every, lot, fichier, now))
+    sync_rejets(conn, lot, fichier, rejet_rows(raw, every, lot, fichier, now))
     return len(every)
 
 
