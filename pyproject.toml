@@ -39,6 +39,8 @@ pythonpath = ["."]
 
 [tool.pyright]
 # The engine of Pylance: the editor and the gate report the same errors.
+# airflow/dags is left out: Airflow is installed in its image only; ops/check_airflow.sh
+# imports the DAG there.
 include = ["etl", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

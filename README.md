@@ -177,7 +177,7 @@ Interface : <http://localhost:8080>. Elle n'a pas de page de connexion : elle n'
 
 - **Quel lot ?** Sans paramètre : le premier dont la chaîne n'a pas encore abouti (table `oltp_src.lots_charges`), sinon le dernier. Un lot en échec est donc repris à l'exécution suivante. Avec `lot`, l'ordre est à votre charge : charger le lot 2 avant le lot 1 perdrait l'historique du premier.
 - **Planification** : chaque jour à 12 h, heure de Paris ; une seule exécution et une seule tâche à la fois, car `etl_log.csv` n'a pas de verrou.
-- **Échec** : la tâche passe en rouge, les suivantes ne partent pas, une ligne `error` est écrite au journal et un message part sur Discord. Il nomme le pipeline et l'étape, sans le texte de l'erreur, qui peut citer des données : le détail est dans le journal et dans les logs de la tâche.
+- **Échec** : la tâche passe en rouge, les suivantes ne partent pas, une ligne `error` est écrite au journal et un message part sur Discord. Il nomme le pipeline et l'étape, sans le texte de l'erreur, qui peut citer des données : le détail est dans le journal et dans les logs de la tâche. Une étape arrêtée après 10 minutes laisse aussi sa ligne `error`.
 - **Après une modification** de `etl/` ou de `dbt/` : `docker compose up -d --build`, car le code est dans l'image. Les DAG, eux, sont relus automatiquement.
 
 Contrôle, avec le dernier lot chargé (`PGHOST`, `PGPORT` et `PGUSER` posés comme ci-dessous) :
@@ -257,7 +257,7 @@ data/                ignoré par git : lots CSV, etl_log.csv
 ## Qualité
 
 - **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, pyright, sqlfluff, shellcheck, gitleaks.
-- **Typage** : `uv run pyright` (mode `standard`, avec `pandas-stubs`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
+- **Typage** : `uv run pyright` sur `etl/` et `tests/` (mode `standard`, avec `pandas-stubs` ; le DAG, lui, est importé dans l'image par `ops/check_airflow.sh`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
 - **Tests unitaires** : `uv run pytest tests/unit` (sans base de données).
 - **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles, lance les tests unitaires et cherche des secrets dans tout l'historique.
 - **`main` protégée** (ruleset GitHub) : aucun push direct, même pour une correction d'une ligne ; tout passe par une PR, mergée seulement si la CI est verte.

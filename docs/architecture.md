@@ -57,7 +57,7 @@ flowchart LR
 | Lot d'une exécution planifiée | le premier lot absent de `oltp_src.lots_charges`, sinon le dernier | un lot chargé avant que le précédent soit dans les snapshots ferait perdre une version ; la liste disparaît avec l'entrepôt qu'elle décrit | lire le journal : après un rejeu depuis zéro, un ancien journal ferait sauter le lot 1 |
 | Accès concurrents à `etl_log.csv` | une exécution et une tâche à la fois (`max_active_runs`, `max_active_tasks`) | un réglage, au prix de quelques secondes | verrou de fichier à écrire et à tester |
 | Nouvelles tentatives | aucune (`retries=0`) | un échec vient des données ou de la configuration ; chaque essai laisserait sa ligne `error` | `retries` : utile face à un réseau instable, absent ici |
-| Contenu de l'alerte | pipeline, étape, exécution, type d'erreur ; jamais le texte de l'erreur | une erreur de base peut citer une ligne, donc une donnée personnelle, et Discord est un service externe | texte complet : plus pratique, mais fait sortir des données |
+| Contenu de l'alerte | pipeline, étape, exécution ; jamais le texte de l'erreur | une erreur de base peut citer une ligne, donc une donnée personnelle, et Discord est un service externe | texte complet : plus pratique, mais fait sortir des données |
 | Alerte | webhook Discord | même mécanisme qu'un webhook Slack (une URL secrète, un `POST` JSON) sans application à créer | e-mail SMTP : identifiants d'un compte de messagerie à stocker |
 | Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
 
@@ -131,7 +131,7 @@ flowchart LR
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
 | pre-commit | à chaque commit : format des messages, ruff, pyright, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
-| Typage | vérification des types sur `etl/` et `tests/`, mode `standard` ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
+| Typage | vérification des types sur `etl/` et `tests/`, mode `standard` (le DAG est contrôlé à l'import, dans l'image, par `ops/check_airflow.sh`) ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
 | CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | en place |
 | Protection de `main` | aucun push direct : tout passe par une PR, mergée seulement si la CI (`quality`) est verte ; merge commit seul, suppression et push forcé interdits | ruleset GitHub | en place |
 | Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | en place : pytest dans la CI ; tests dbt à chaque `dbt build` ; acceptation (`tests/acceptance/`) lancée sur l'entrepôt chargé, hors CI |
