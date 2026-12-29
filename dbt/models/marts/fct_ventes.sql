@@ -1,6 +1,10 @@
 -- One row per sale, insert only. A sale keeps the version current when it was loaded:
--- a full refresh would link every sale to the versions current today.
-{{ config(materialized='incremental', incremental_strategy='append') }}
+-- a full refresh would link every sale to the versions current today, so it is disabled.
+{{ config(
+    materialized='incremental',
+    incremental_strategy='append',
+    full_refresh=false
+) }}
 
 with ventes as (
     select * from {{ ref('stg_ventes') }}
@@ -16,8 +20,8 @@ produits as (
     where est_courant
 )
 
--- Left joins: a sale without its client or product fails the not_null tests instead of
--- disappearing.
+-- Left joins: a sale without its client or product must never disappear silently. The
+-- relationships tests on the source stop the build before such a sale is inserted.
 select
     ventes.vente_id,
     clients.client_sk,

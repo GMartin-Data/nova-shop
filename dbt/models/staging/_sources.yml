@@ -32,3 +32,19 @@ sources:
         columns:
           - name: vente_id
             data_tests: [unique, not_null]
+          # These two stop the build before fct_ventes, which is insert only: a sale inserted
+          # without its client or product would keep its null key for ever.
+          - name: client_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('oltp_src', 'clients')
+                    field: client_id
+          - name: produit_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('oltp_src', 'produits')
+                    field: produit_id
