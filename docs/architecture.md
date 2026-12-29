@@ -54,6 +54,10 @@ flowchart LR
 | Contrôle des montants | `montant = quantite × prix` à 0,01 près, avec le prix **courant** de `oltp.produits` | seul prix disponible : l'OLTP ne garde pas d'historique | prix en vigueur à la date de la vente : introuvable ici (limite décrite dans le README) |
 | Vérification des types | pyright + `pandas-stubs`, dans pre-commit et la CI | moteur de Pylance (l'éditeur et la CI disent la même chose) ; refuse une requête SQL construite à partir de données (`LiteralString`) | mypy : accepte une requête construite par f-string |
 | Orchestration | Airflow 3, LocalExecutor | les tâches tournent sur la même machine ; ni file de messages ni workers à opérer | CeleryExecutor (Redis + workers) |
+| Lot d'une exécution planifiée | le premier lot absent de `oltp_src.lots_charges`, sinon le dernier | un lot chargé avant que le précédent soit dans les snapshots ferait perdre une version ; la liste disparaît avec l'entrepôt qu'elle décrit | lire le journal : après un rejeu depuis zéro, un ancien journal ferait sauter le lot 1 |
+| Accès concurrents à `etl_log.csv` | une exécution et une tâche à la fois (`max_active_runs`, `max_active_tasks`) | un réglage, au prix de quelques secondes | verrou de fichier à écrire et à tester |
+| Nouvelles tentatives | aucune (`retries=0`) | un échec vient des données ou de la configuration ; chaque essai laisserait sa ligne `error` | `retries` : utile face à un réseau instable, absent ici |
+| Contenu de l'alerte | pipeline, étape, exécution, type d'erreur ; jamais le texte de l'erreur | une erreur de base peut citer une ligne, donc une donnée personnelle, et Discord est un service externe | texte complet : plus pratique, mais fait sortir des données |
 | Alerte | webhook Discord | même mécanisme qu'un webhook Slack (une URL secrète, un `POST` JSON) sans application à créer | e-mail SMTP : identifiants d'un compte de messagerie à stocker |
 | Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
 
@@ -66,12 +70,12 @@ flowchart LR
 | Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
 | Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | en place |
 | Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | en place : tables créées (`sql/20_oltp_tables.sql`), chargées par l'ETL 1 (lots 1 et 2) |
-| Base `novashop_olap`, schéma `oltp_src` | copie brute des 4 tables OLTP (sans `rejets`), point d'entrée de dbt | PostgreSQL | en place : tables créées par `sql/21_oltp_src_tables.sql`, remplies par `etl/warehouse.py` |
-| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : snapshots vérifiés sur la cible `dev` (`dev_snapshots`) ; schéma réel rempli par Airflow (cible `prod`) en phase 4 |
-| Schéma `staging` | vues `stg_categories` et `stg_ventes` (colonnes métier, clé de date) ; clients et produits passent par les snapshots, qui lisent la copie brute | dbt | partiel : vérifié sur `dev_staging` ; schéma réel en phase 4 |
-| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | partiel : valeurs de contrôle atteintes sur `dev_marts` ; schéma réel en phase 4 |
+| Base `novashop_olap`, schéma `oltp_src` | copie brute des 4 tables OLTP (sans `rejets`), point d'entrée de dbt ; et `lots_charges`, les lots dont toute la chaîne a réussi | PostgreSQL | en place : tables créées par `sql/21_oltp_src_tables.sql` et `sql/22_lots_charges.sql`, remplies par `etl/warehouse.py` et `etl/lots.py` |
+| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | en place : rempli par Airflow (cible `prod`) |
+| Schéma `staging` | vues `stg_categories` et `stg_ventes` (colonnes métier, clé de date) ; clients et produits passent par les snapshots, qui lisent la copie brute | dbt | en place |
+| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | en place : valeurs de contrôle atteintes après chaque lot |
 | Schémas `dev_*` | bac à sable de développement dbt, isolé des schémas réels (`dbt/macros/generate_schema_name.sql` : seule la cible `prod` écrit dans les vrais noms) | dbt, cible `dev` | en place |
-| Serveur `pg-airflow` | base interne d'Airflow (état des DAG et des tâches), séparée des données métier | PostgreSQL, conteneur | prévu |
+| Serveur `pg-airflow` | base interne d'Airflow (état des DAG et des tâches), séparée des données métier ; aucun port publié | PostgreSQL 18, conteneur | en place |
 
 ### 3.2 Traitements
 
@@ -79,10 +83,11 @@ flowchart LR
 |---|---|---|---|
 | ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) ; une transaction par fichier ; `python -m etl --lot lot1` | Python, pandas, psycopg | en place |
 | EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` (`truncate` puis `copy`, une transaction par table) ; `python -m etl.warehouse` | Python, psycopg | en place |
-| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : tout le projet vérifié sur la cible `dev` ; cible `prod` en phase 4 |
+| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | en place : cible `dev` depuis le poste, cible `prod` par Airflow seulement |
 | Journal (`etl/journal.py`) | écrit `etl_log.csv` : une ligne par fichier et par étape, puis une par table de l'entrepôt alimentée (12 colonnes, statut `ok`, `skip` ou `error`) ; `lignes_traitees` = lignes lues, bilan détaillé dans `message` | Python (`csv`) | en place : ETL 1, copie, tables dbt |
-| Journal de dbt (`etl/dbt_journal.py`) | après un `dbt build`, traduit `target/run_results.json` en lignes du journal ; un test en échec met en `error` la ligne de sa table, et une source ou une vue en échec a sa propre ligne `error` | Python | en place, lancé à la main ; par le DAG en phase 4 |
-| Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
+| Journal de dbt (`etl/dbt_journal.py`) | après un `dbt build`, traduit `target/run_results.json` en lignes du journal ; un test en échec met en `error` la ligne de sa table, et une source ou une vue en échec a sa propre ligne `error` ; un dbt arrêté avant de construire laisse une ligne `error` | Python | en place |
+| Alerte (`etl/alert.py`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`), sans le texte de l'erreur | Python (`urllib`), webhook Discord | en place |
+| Choix du lot (`etl/lots.py`) | sans lot demandé : le premier dont la chaîne n'a pas abouti, sinon le dernier ; note un lot une fois toute la chaîne réussie | Python, psycopg | en place |
 
 Chaîne d'un fichier dans l'ETL 1, en une transaction : le fichier est chargé en entier, rejets compris, ou pas du tout.
 
@@ -103,10 +108,11 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| `airflow-apiserver` | interface web et API ; les tâches lui rendent compte de leur état | Airflow 3.4, port hôte 8080 | prévu |
-| `airflow-scheduler` | déclenche les exécutions et lance les tâches (LocalExecutor : sous-processus locaux) | Airflow 3.4 | prévu |
-| `airflow-dag-processor` | analyse les fichiers de DAG et les enregistre en base ; obligatoire depuis Airflow 3 | Airflow 3.4 | prévu |
-| DAG (`airflow/dags/`) | enchaîne les étapes d'un lot, paramétré par le nom du lot (§ 5) | Python | prévu |
+| `airflow-apiserver` | interface web et API ; les tâches lui rendent compte de leur état ; publiée sur `127.0.0.1` seulement, sans page de connexion | Airflow 3.4, port hôte 8080 | en place |
+| `airflow-scheduler` | déclenche les exécutions et lance les tâches (LocalExecutor : sous-processus locaux) ; seul conteneur à voir `data/` et le mot de passe d'`etl_service` | Airflow 3.4 | en place |
+| `airflow-dag-processor` | analyse les fichiers de DAG et les enregistre en base ; obligatoire depuis Airflow 3 | Airflow 3.4 | en place |
+| Image (`airflow/Dockerfile`) | Airflow dans son environnement, ETL et dbt dans un second (`/opt/nova/.venv`, versions d'`uv.lock`) | Docker | en place |
+| DAG `novashop_lot` (`airflow/dags/`) | enchaîne les étapes d'un lot, chaque jour à 12 h ou à la demande (§ 5) | Python | en place |
 
 ### 3.4 Exploitation
 
@@ -254,26 +260,32 @@ Points de modélisation :
 
 ## 5. Orchestration d'un lot
 
-Un DAG unique, déclenché avec le nom du lot en paramètre. Chaque tâche est idempotente : relancer un lot ne change pas le résultat.
+Un DAG unique, `novashop_lot`, chaque jour à 12 h ou à la demande avec un lot. Chaque tâche est idempotente : relancer un lot ne change pas le résultat.
 
 ```mermaid
 flowchart LR
-    CAT["etl1_categories"] --> PRO["etl1_produits"]
-    CLI["etl1_clients"]
-    PRO --> VEN["etl1_ventes<br/>journal skip au lot 1"]
+    CH["choisir_lot"] --> CAT["categories"] --> PRO["produits"]
+    CH --> CLI["clients"]
+    PRO --> VEN["ventes<br/>journal skip au lot 1"]
     CLI --> VEN
     VEN --> EL["el_oltp_to_olap"]
-    EL --> SNAP["dbt_snapshot"]
-    SNAP --> BUILD["dbt_build<br/>modèles + tests"]
+    EL --> BUILD["dbt_build<br/>snapshots, modèles, tests"]
+    BUILD -- "même en échec" --> JOU["journal_dbt"]
+    BUILD --> MAR["marquer_lot"]
+    JOU --> MAR
 ```
 
-L'ordre suit les clés étrangères : une catégorie doit exister avant ses produits, un client et un produit avant leurs ventes. Le snapshot passe **une fois par lot** : c'est ce passage qui fige l'état du lot et crée les nouvelles versions. Découpage et noms des tâches indicatifs, fixés à l'implémentation.
+- L'ordre suit les clés étrangères : une catégorie doit exister avant ses produits, un client et un produit avant leurs ventes.
+- `dbt_build` passe **une fois par lot** : c'est ce passage qui fige l'état du lot et crée les nouvelles versions.
+- `journal_dbt` tourne aussi quand le build échoue (règle `one_done`), mais pas quand il n'a jamais commencé. `marquer_lot` exige que tout ait réussi : un lot en échec sera repris à l'exécution suivante.
+- `ventes.csv` absent (lot 1) : `skip` dans le journal, mais tâche **réussie**. L'état *skipped* d'Airflow se propagerait et sauterait l'entrepôt.
+- Dans le journal, `pipeline` est le `dag_id` et `etape` le `task_id` (`journal_dbt` écrit au nom de `dbt_build`, qu'il décrit).
 
 ## 6. Alerte sur échec
 
 ```mermaid
 sequenceDiagram
-    participant T as Tâche (ex. etl1_clients)
+    participant T as Tâche (ex. clients)
     participant A as Airflow
     participant CB as on_failure_callback
     participant D as Discord
@@ -284,7 +296,7 @@ sequenceDiagram
     D-->>CB: accusé de réception
 ```
 
-L'URL du webhook est un secret (qui la détient peut écrire dans le salon) : elle est fournie par une variable d'environnement, jamais versionnée.
+L'URL du webhook est un secret (qui la détient peut écrire dans le salon) : elle est fournie par une variable d'environnement, jamais versionnée. Un envoi qui échoue est noté dans les logs de la tâche, sans l'URL, et ne change pas l'état de la tâche.
 
 ## 7. Déploiement
 
@@ -294,6 +306,7 @@ flowchart TB
         CRON["cron<br/>sauvegardes planifiées"]
         DUMP["pg_dump + ~/.pgpass"]
         ST["Streamlit"]
+        PW["~/.config/nova_shop/pgpass"]
         DATA["data/<br/>lots, etl_log.csv, sauvegardes"]
         subgraph DC["Docker Compose"]
             PG["pg-novashop<br/>PostgreSQL 18, port 5434"]
@@ -310,6 +323,7 @@ flowchart TB
     SCH -- "ETL, EL, dbt" --> PG
     SCH & DP & API --> PGA
     SCH <-->|"volume monté"| DATA
+    PW -- "lecture seule" --> SCH
     SCH -- "échec" --> DISCORD
     ST --> PG
     ST --> DATA
