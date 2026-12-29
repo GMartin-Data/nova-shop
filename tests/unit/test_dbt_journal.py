@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import time
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from etl.dbt_journal import SOURCES, dbt_lines, mark_journaled, read_build_results
+from etl.dbt_journal import SOURCES, dbt_lines, main, mark_journaled, read_build_results
 
 NOW = datetime(2026, 12, 30, 10, 0)
 SNAP = "snapshot.nova_shop.snap_clients"
@@ -185,6 +186,17 @@ def test_a_run_is_journaled_once(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         read_build_results(tmp_path)
+
+
+def test_a_build_stopped_before_running_leaves_an_error_line(tmp_path: Path) -> None:
+    journal = tmp_path / "etl_log.csv"
+    with pytest.raises(FileNotFoundError):
+        main(["--target-dir", str(tmp_path), "--journal", str(journal), "--pipeline", "a_dag"])
+    with journal.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(r["pipeline"], r["etape"], r["statut"]) for r in rows] == [
+        ("a_dag", "dbt_build", "error")
+    ]
 
 
 def test_every_table_of_the_warehouse_has_a_declared_source() -> None:
