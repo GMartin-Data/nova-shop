@@ -42,5 +42,6 @@ psql_admin -d novashop_oltp -f /sql/20_oltp_tables.sql
 
 echo "== Raw copy tables (OLAP)"
 psql_admin -d novashop_olap -f /sql/21_oltp_src_tables.sql
+psql_admin -d novashop_olap -f /sql/22_lots_charges.sql
 
 echo "Bootstrap done"

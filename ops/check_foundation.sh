@@ -69,9 +69,10 @@ for db in novashop_oltp novashop_olap; do
     check "time zone of $db" "Europe/Paris" "$(query postgres "$db" "show timezone")"
 done
 
-check "raw copy tables and owners" \
+check "raw copy tables, loaded batches, and owners" \
     "categories|engineer
 clients|engineer
+lots_charges|engineer
 produits|engineer
 ventes|engineer" \
     "$(query postgres novashop_olap "
