@@ -1,24 +1,35 @@
 #!/usr/bin/env bash
 # set_passwords.sh — Sets random passwords for the login accounts and stores them in ~/.pgpass.
+# etl_service also gets a password file of its own, mounted read-only in the Airflow scheduler:
+# ~/.config/nova_shop/pgpass (inside Docker, the server has another name and port).
 # Run: ops/set_passwords.sh (needs the pg-novashop container up). Prints no secret.
 # Needed again after the Docker volume is deleted: the passwords live in the server.
-# Replayable: each run rotates the passwords and rewrites the matching ~/.pgpass lines,
-# leaving every other line untouched.
+# Replayable: each run rotates the passwords and rewrites the matching lines of the two files,
+# leaving every other line untouched. Airflow reads the new password at its next connection.
 # Good when: ops/check_logins.sh passes.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 pgpass="${PGPASSFILE:-$HOME/.pgpass}"
-host=localhost
-port=5434
+airflow_pgpass="$HOME/.config/nova_shop/pgpass"
 accounts=(etl_service dbt_ro greg)
 
 # Every file created from here on is readable by its owner only.
 umask 077
-touch "$pgpass"
-# libpq ignores a password file readable by others.
-chmod 600 "$pgpass"
+mkdir -p "$(dirname "$airflow_pgpass")"
+
+# Replace the line of an account, written to a private temporary file then moved in one step.
+store_password() {
+    local file="$1" server="$2" account="$3" password="$4" tmp
+    touch "$file"
+    tmp="$(mktemp "$file.XXXXXX")"
+    grep -v "^$server:\*:$account:" "$file" >"$tmp" || true
+    printf '%s:*:%s:%s\n' "$server" "$account" "$password" >>"$tmp"
+    mv "$tmp" "$file"
+    # libpq ignores a password file readable by others.
+    chmod 600 "$file"
+}
 
 for account in "${accounts[@]}"; do
     # Alphanumeric only: nothing to escape in SQL nor in ~/.pgpass (where : and \ are special).
@@ -32,12 +43,9 @@ for account in "${accounts[@]}"; do
     printf "alter role %s password '%s';\n" "$account" "$password" |
         docker compose exec -T pg-novashop psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres
 
-    # Replace this account's line, written to a private temporary file then moved in one step.
-    tmp="$(mktemp "$pgpass.XXXXXX")"
-    grep -v "^$host:$port:\*:$account:" "$pgpass" >"$tmp" || true
-    printf '%s:%s:*:%s:%s\n' "$host" "$port" "$account" "$password" >>"$tmp"
-    mv "$tmp" "$pgpass"
-    chmod 600 "$pgpass"
-
-    echo "$account: password set, ~/.pgpass updated"
+    store_password "$pgpass" localhost:5434 "$account" "$password"
+    if [[ "$account" == etl_service ]]; then
+        store_password "$airflow_pgpass" pg-novashop:5432 "$account" "$password"
+    fi
+    echo "$account: password set, password file updated"
 done
