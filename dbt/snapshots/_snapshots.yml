@@ -1,0 +1,50 @@
+version: 2
+
+# Strategy check on the business columns: a version is created only when a value changes.
+# date_traitement and updated_at are left out: they are dates of the load and of the source,
+# not facts about the client or the product.
+# Rows deleted in the source are ignored (dbt default): production never deletes.
+snapshots:
+  - name: snap_clients
+    description: >
+      History of the clients, one row per version. Not rebuildable: it exists nowhere else.
+      updated_at and date_traitement are those of the load that created the version.
+    relation: source('oltp_src', 'clients')
+    config:
+      unique_key: client_id
+      strategy: check
+      check_cols:
+        - nom
+        - prenom
+        - email
+        - telephone
+        - adresse
+        - ville
+        - code_postal
+        - date_naissance
+    columns:
+      - name: dbt_scd_id
+        description: Identifier of the version, computed by dbt.
+        data_tests: [unique, not_null]
+      - name: client_id
+        description: Natural key, shared by the versions of a client.
+        data_tests: [not_null]
+  - name: snap_produits
+    description: >
+      History of the products, one row per version (label, category or price change).
+      Not rebuildable: it exists nowhere else.
+    relation: source('oltp_src', 'produits')
+    config:
+      unique_key: produit_id
+      strategy: check
+      check_cols:
+        - libelle
+        - categorie_id
+        - prix
+    columns:
+      - name: dbt_scd_id
+        description: Identifier of the version, computed by dbt.
+        data_tests: [unique, not_null]
+      - name: produit_id
+        description: Natural key, shared by the versions of a product.
+        data_tests: [not_null]

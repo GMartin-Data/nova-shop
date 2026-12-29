@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # set_passwords.sh — Sets random passwords for the login accounts and stores them in ~/.pgpass.
-# Run: ops/set_passwords.sh, by a human (needs the pg-novashop container up). Prints no secret.
+# Run: ops/set_passwords.sh (needs the pg-novashop container up). Prints no secret.
+# Needed again after the Docker volume is deleted: the passwords live in the server.
 # Replayable: each run rotates the passwords and rewrites the matching ~/.pgpass lines,
 # leaving every other line untouched.
 # Good when: ops/check_logins.sh passes.

@@ -1,0 +1,127 @@
+version: 2
+
+models:
+  - name: dim_client
+    description: Clients, type 2. One row per version, to see the old address of a client who moved.
+    columns:
+      - name: client_sk
+        description: Surrogate key, one per version.
+        data_tests: [unique, not_null]
+      - name: client_id
+        description: Natural key, shared by the versions of a client.
+        data_tests: [not_null]
+      - name: nom
+        description: Last name, upper case.
+      - name: prenom
+        description: First name.
+      - name: email
+        description: E-mail address, lower case.
+      - name: adresse
+        description: Street address. Added to the schema of the brief, which keeps the old address.
+      - name: ville
+        description: City.
+      - name: code_postal
+        description: Postal code, text of 5 characters.
+      - name: valide_du
+        description: Time of the snapshot that saw this version first (technical date).
+        data_tests: [not_null]
+      - name: valide_au
+        description: Time of the snapshot that saw the next version; null for the current one.
+      - name: est_courant
+        description: True for the current version.
+        data_tests: [not_null]
+
+  - name: dim_produit
+    description: Products, type 2. One row per version, to keep the old price and category.
+    columns:
+      - name: produit_sk
+        description: Surrogate key, one per version.
+        data_tests: [unique, not_null]
+      - name: produit_id
+        description: Natural key, shared by the versions of a product.
+        data_tests: [not_null]
+      - name: libelle
+        description: Product label.
+      - name: prix
+        description: Unit price in euros.
+      - name: categorie_id
+        description: Category of this version.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_categorie')
+                field: categorie_id
+      - name: valide_du
+        description: Time of the snapshot that saw this version first (technical date).
+        data_tests: [not_null]
+      - name: valide_au
+        description: Time of the snapshot that saw the next version; null for the current one.
+      - name: est_courant
+        description: True for the current version.
+        data_tests: [not_null]
+
+  - name: dim_categorie
+    description: Categories, type 1 (overwritten).
+    columns:
+      - name: categorie_id
+        description: Natural key.
+        data_tests: [unique, not_null]
+      - name: libelle
+        description: Current label.
+        data_tests: [not_null]
+
+  - name: dim_date
+    description: Calendar, one row per day between the first and the last sale.
+    columns:
+      - name: date_id
+        description: Day as an integer, yyyymmdd.
+        data_tests: [unique, not_null]
+      - name: date_complete
+        description: The day.
+        data_tests: [unique, not_null]
+      - name: annee
+        description: Year.
+      - name: trimestre
+        description: Quarter, 1 to 4.
+      - name: mois
+        description: Month, 1 to 12.
+      - name: jour_semaine
+        description: ISO day of the week, 1 (Monday) to 7 (Sunday).
+
+  - name: fct_ventes
+    description: Sales, one row per sale, linked to the versions current at load time.
+    columns:
+      - name: vente_id
+        description: Natural key of the sale.
+        data_tests: [unique, not_null]
+      - name: client_sk
+        description: Version of the client.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_client')
+                field: client_sk
+      - name: produit_sk
+        description: Version of the product.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_produit')
+                field: produit_sk
+      - name: date_id
+        description: Day of the sale.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_id
+      - name: quantite
+        description: Units sold.
+        data_tests: [not_null]
+      - name: montant
+        description: Amount in euros.
+        data_tests: [not_null]

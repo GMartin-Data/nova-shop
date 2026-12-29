@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check_foundation.sh — Checks the phase 1 foundation: roles, database and schema owners,
-# default role of etl_service and greg. Read-only.
+# time zone, raw copy tables, default role of etl_service and greg. Read-only.
 # Run: ops/check_foundation.sh (from anywhere; needs the pg-novashop container up).
 # Good when: it prints "OK" for every check and exits 0.
 set -euo pipefail
@@ -64,6 +64,19 @@ staging|engineer" \
     "$(query postgres novashop_olap "
         select nspname, nspowner::regrole from pg_namespace
         where nspname in ('oltp_src', 'snapshots', 'staging', 'marts') order by nspname")"
+
+for db in novashop_oltp novashop_olap; do
+    check "time zone of $db" "Europe/Paris" "$(query postgres "$db" "show timezone")"
+done
+
+check "raw copy tables and owners" \
+    "categories|engineer
+clients|engineer
+produits|engineer
+ventes|engineer" \
+    "$(query postgres novashop_olap "
+        select tablename, tableowner from pg_tables
+        where schemaname = 'oltp_src' order by tablename")"
 
 check "etl_service acts as engineer (session_user|current_user)" \
     "etl_service|engineer" \

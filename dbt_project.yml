@@ -12,3 +12,17 @@ seed-paths: ["dbt/seeds"]
 analysis-paths: ["dbt/analyses"]
 
 clean-targets: ["target", "dbt_packages"]
+
+# One schema per layer (staging, snapshots, marts); see dbt/macros/generate_schema_name.sql.
+models:
+  nova_shop:
+    staging:
+      +schema: staging
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table
+
+snapshots:
+  nova_shop:
+    +schema: snapshots
