@@ -1,0 +1,34 @@
+version: 2
+
+sources:
+  - name: oltp_src
+    description: Raw copy of the production tables, refilled by etl/warehouse.py before each dbt run.
+    schema: oltp_src
+    tables:
+      - name: clients
+        description: One row per client, current state.
+        columns:
+          - name: client_id
+            data_tests: [unique, not_null]
+      - name: produits
+        description: One row per product, current state.
+        columns:
+          - name: produit_id
+            data_tests: [unique, not_null]
+          - name: categorie_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('oltp_src', 'categories')
+                    field: categorie_id
+      - name: categories
+        description: One row per category, current state.
+        columns:
+          - name: categorie_id
+            data_tests: [unique, not_null]
+      - name: ventes
+        description: One row per sale; empty until the second batch.
+        columns:
+          - name: vente_id
+            data_tests: [unique, not_null]

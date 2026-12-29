@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: stg_categories
+    description: Product categories, business columns only.
+    columns:
+      - name: categorie_id
+        description: Natural key.
+        data_tests: [unique, not_null]
+      - name: libelle
+        description: Current label.
+        data_tests: [not_null]
+  - name: stg_ventes
+    description: Sales with their calendar key.
+    columns:
+      - name: vente_id
+        description: Natural key.
+        data_tests: [unique, not_null]
+      - name: date_id
+        description: Day of the sale as an integer, yyyymmdd.
+        data_tests: [not_null]
+      - name: date_vente
+        description: Day of the sale.
+        data_tests: [not_null]
+      - name: client_id
+        description: Client, natural key.
+      - name: produit_id
+        description: Product, natural key.
+      - name: quantite
+        description: Units sold.
+      - name: montant
+        description: Amount in euros.
