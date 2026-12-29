@@ -1,0 +1,14 @@
+# dbt profile of the Airflow containers: target prod only, the real schemas.
+# The profile of the host (~/.dbt/profiles.yml) has the targets dev and ro, never prod.
+nova_shop:
+  target: prod
+  outputs:
+    prod:
+      type: postgres
+      host: "{{ env_var('PGHOST') }}"
+      port: "{{ env_var('PGPORT') | int }}"
+      user: "{{ env_var('PGUSER') }}"
+      password: "" # empty: libpq reads it in the file named by PGPASSFILE
+      dbname: novashop_olap
+      schema: prod # never used: every model has its own schema (generate_schema_name)
+      threads: 4
