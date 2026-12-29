@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import csv
+import signal
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from types import FrameType
+from typing import Literal, NoReturn
 
 # The three statuses of the brief.
 Statut = Literal["ok", "skip", "error"]
@@ -48,6 +50,19 @@ class JournalLine:
     lignes_rejetees: int
     statut: Statut
     message: str
+
+
+def _interrupt(signum: int, frame: FrameType | None) -> NoReturn:
+    raise InterruptedError("arrêt demandé (SIGTERM), par exemple délai dépassé")
+
+
+def journal_sigterm() -> None:
+    """Turn SIGTERM into an exception, so that a stopped command writes its error line.
+
+    Airflow stops a task that runs too long with SIGTERM, which by default ends Python at
+    once: no transaction is left open, but nothing is journaled either.
+    """
+    signal.signal(signal.SIGTERM, _interrupt)
 
 
 def bilan_message(valides: int, doublons: int, ecrites: int, inchangees: int) -> str:

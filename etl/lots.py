@@ -18,6 +18,8 @@ from pathlib import Path
 
 import psycopg
 
+from etl.journal import JournalLine, append_journal, journal_sigterm
+
 logger = logging.getLogger(__name__)
 
 LOT_NAME = re.compile(r"lot(\d+)")
@@ -92,42 +94,76 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         argv: The arguments, without the program name; None reads sys.argv.
 
     Returns:
-        The parsed options: action, lot, data_dir, target.
+        The parsed options: action, lot, data_dir, target, journal, pipeline, etape.
     """
     parser = argparse.ArgumentParser(prog="python -m etl.lots", description="Batch to load.")
     parser.add_argument("action", choices=["choose", "mark"])
     parser.add_argument("--lot", default="", help="choose: impose this batch; mark: required")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--target", default="dbname=novashop_olap", help="libpq string, OLAP")
+    parser.add_argument("--journal", type=Path, default=Path("data/etl_log.csv"))
+    parser.add_argument("--pipeline", default="lots", help="journal pipeline name (the dag_id)")
+    parser.add_argument("--etape", default="lots", help="step name (the task_id)")
     args = parser.parse_args(argv)
     if args.action == "mark" and not args.lot:
         parser.error("mark needs --lot")
     return args
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def run_action(args: argparse.Namespace) -> None:
     """Print the batch to load, alone on the last line (read by Airflow), or record it.
 
     Args:
-        argv: The arguments, without the program name; None reads sys.argv.
-
-    Returns:
-        0; any failure raises.
+        args: The parsed options.
     """
-    args = parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
-    )
     if args.action == "mark":
         with psycopg.connect(args.target) as conn:
             mark_loaded(conn, args.lot, datetime.now())
         logger.info("%s: whole chain done", args.lot)
-        return 0
+        return
     lot = args.lot
     if not lot:
         with psycopg.connect(args.target) as conn:
             lot = choose_lot(available_lots(args.data_dir), loaded_lots(conn))
     print(lot)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Choose or record a batch; only a failure is journaled, a success moves no data.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        0, or 1 after a failure (already journaled).
+    """
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    journal_sigterm()
+    debut = datetime.now()
+    try:
+        run_action(args)
+    except Exception as exc:
+        append_journal(
+            args.journal,
+            JournalLine(
+                date_traitement=debut,
+                pipeline=args.pipeline,
+                etape=args.etape,
+                fichier_entree=str(args.data_dir),
+                cible="oltp_src.lots_charges",
+                heure_debut=debut,
+                heure_fin=datetime.now(),
+                lignes_traitees=0,
+                lignes_rejetees=0,
+                statut="error",
+                message=f"échec : {type(exc).__name__} : {exc}",
+            ),
+        )
+        logger.exception("batch not chosen or not recorded")
+        return 1
     return 0
 
 

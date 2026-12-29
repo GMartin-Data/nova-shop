@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
+from etl.journal import journal_sigterm
 from etl.pipeline import STEPS, run_step
 
 
@@ -51,6 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
     )
+    journal_sigterm()
     now = datetime.now()  # read once: the date_traitement of every table and journal line
     steps = [step for step in STEPS if args.fichier in (None, step.etape)]
     try:

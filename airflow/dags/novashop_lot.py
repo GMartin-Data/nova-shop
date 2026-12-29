@@ -78,7 +78,8 @@ with DAG(
 ):
     choisir_lot = BashOperator(
         task_id="choisir_lot",
-        bash_command=f'{BIN}/python -m etl.lots choose --lot "$DEMANDE"',
+        bash_command=f'{BIN}/python -m etl.lots choose --lot "$DEMANDE"'
+        f" --pipeline {DAG_ID} --etape choisir_lot",
         cwd=PROJECT,
         env={"DEMANDE": "{{ params.lot or '' }}"},
         append_env=True,
@@ -99,7 +100,10 @@ with DAG(
         f"{BIN}/python -m etl.dbt_journal --pipeline {DAG_ID} --etape dbt_build",
         trigger_rule="one_done",
     )
-    marquer_lot = command("marquer_lot", f'{BIN}/python -m etl.lots mark --lot "$LOT"')
+    marquer_lot = command(
+        "marquer_lot",
+        f'{BIN}/python -m etl.lots mark --lot "$LOT" --pipeline {DAG_ID} --etape marquer_lot',
+    )
 
     choisir_lot >> [categories, clients]
     categories >> produits
