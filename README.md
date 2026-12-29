@@ -157,7 +157,9 @@ uv run python -m etl.dbt_journal    # une ligne de journal par table alimentée
 
 - **Un passage par lot.** Le snapshot ne voit que l'état présent : charger deux lots avant de le lancer perdrait les versions du premier, sans moyen de les retrouver.
 - **Relancer ne change rien** : aucune valeur modifiée, donc aucune version ; aucune vente nouvelle, donc aucun ajout.
-- **Jamais `--full-refresh`** sur `fct_ventes` : les anciennes ventes seraient rattachées aux versions du jour.
+- **`--full-refresh` est sans effet** sur `fct_ventes` (`full_refresh=false`) : il rattacherait les anciennes ventes aux versions du jour.
+- **Toujours `dbt build` en entier** (ou `--select source:oltp_src+`) : les tests de la copie brute passent d'abord et arrêtent la chaîne avant qu'une vente sans client ou sans produit n'entre dans `fct_ventes`.
+- `etl.dbt_journal` traite chaque exécution **une seule fois** : si dbt s'arrête avant de rien construire, il sort en erreur au lieu de rejournaliser l'exécution précédente.
 
 Contrôle, avec le dernier lot chargé :
 

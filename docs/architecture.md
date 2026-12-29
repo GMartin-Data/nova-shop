@@ -81,7 +81,7 @@ flowchart LR
 | EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` (`truncate` puis `copy`, une transaction par table) ; `python -m etl.warehouse` | Python, psycopg | en place |
 | Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : tout le projet vérifié sur la cible `dev` ; cible `prod` en phase 4 |
 | Journal (`etl/journal.py`) | écrit `etl_log.csv` : une ligne par fichier et par étape, puis une par table de l'entrepôt alimentée (12 colonnes, statut `ok`, `skip` ou `error`) ; `lignes_traitees` = lignes lues, bilan détaillé dans `message` | Python (`csv`) | en place : ETL 1, copie, tables dbt |
-| Journal de dbt (`etl/dbt_journal.py`) | après un `dbt build`, traduit `target/run_results.json` en lignes du journal ; un test en échec met en `error` la ligne de sa table | Python | en place, lancé à la main ; par le DAG en phase 4 |
+| Journal de dbt (`etl/dbt_journal.py`) | après un `dbt build`, traduit `target/run_results.json` en lignes du journal ; un test en échec met en `error` la ligne de sa table, et une source ou une vue en échec a sa propre ligne `error` | Python | en place, lancé à la main ; par le DAG en phase 4 |
 | Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
 
 Chaîne d'un fichier dans l'ETL 1, en une transaction : le fichier est chargé en entier, rejets compris, ou pas du tout.
