@@ -1,7 +1,8 @@
 """Journal lines of a dbt run: python -m etl.dbt_journal, right after dbt build.
 
 dbt describes each run in target/run_results.json; this module turns it into lines of
-etl_log.csv, one per table fed (snapshots, dimensions, facts). Views store nothing: no line.
+etl_log.csv, one per table fed (snapshots, dimensions, facts). Views and sources store
+nothing new: they get a line only when they, or one of their tests, fail.
 """
 
 from __future__ import annotations
@@ -44,17 +45,24 @@ def _relation(manifest: dict[str, Any], unique_id: str) -> tuple[str, str]:
     return node["schema"], node["alias"]
 
 
-def _failed_tests(results: list[dict[str, Any]], manifest: dict[str, Any]) -> dict[str, list[str]]:
-    """Return table -> names of its failed tests."""
-    failed: dict[str, list[str]] = {}
+def _failed_tests(
+    results: list[dict[str, Any]], manifest: dict[str, Any]
+) -> dict[str, list[dict[str, Any]]]:
+    """Return source, view or table -> the results of its failed tests."""
+    failed: dict[str, list[dict[str, Any]]] = {}
     for result in results:
         node = manifest["nodes"][result["unique_id"]]
         if node["resource_type"] == "test" and result["status"] in ("fail", "error"):
-            # A generic test belongs to one table; a singular one to every table it reads.
+            # A generic test on a model belongs to it; any other test, to every relation it reads.
             attached = node.get("attached_node")
-            for table in [attached] if attached else node["depends_on"]["nodes"]:
-                failed.setdefault(table, []).append(node["name"])
+            for relation in [attached] if attached else node["depends_on"]["nodes"]:
+                failed.setdefault(relation, []).append(result)
     return failed
+
+
+def _failed_names(tests: list[dict[str, Any]], manifest: dict[str, Any]) -> str:
+    names = ", ".join(manifest["nodes"][test["unique_id"]]["name"] for test in tests)
+    return f"tests en échec : {names}"
 
 
 def _local_times(result: dict[str, Any], now: datetime) -> tuple[datetime, datetime]:
@@ -77,7 +85,7 @@ def dbt_lines(
     etape: str,
     now: datetime,
 ) -> list[JournalLine]:
-    """Build one journal line per table fed by a dbt run.
+    """Build one journal line per table fed by a dbt run, and per failed source or view.
 
     Args:
         run_results: The content of target/run_results.json.
@@ -93,28 +101,16 @@ def dbt_lines(
     """
     results = run_results["results"]
     failed = _failed_tests(results, manifest)
-    lines = []
-    for result in results:
-        unique_id = result["unique_id"]
-        node = manifest["nodes"][unique_id]
-        if node["resource_type"] == "test" or node["config"]["materialized"] == "view":
-            continue
-        source = _relation(manifest, SOURCES[unique_id])
-        statut: Statut = "ok"
-        lues = 0
-        if result["status"] == "success":
-            lues = count_rows(*source)
-            message = f"écrites : {result['adapter_response'].get('rows_affected', 0)}"
-            if unique_id in failed:
-                statut = "error"
-                message += f" ; tests en échec : {', '.join(failed[unique_id])}"
-        elif result["status"] == "skipped":
-            statut = "skip"
-            message = "non construit : échec d'une étape précédente"
-        else:
-            statut = "error"
-            # On one line: dbt messages span several.
-            message = f"échec : {' '.join((result['message'] or '').split())}"
+    lines: list[JournalLine] = []
+
+    def add(
+        source: tuple[str, str],
+        cible: tuple[str, str],
+        result: dict[str, Any],
+        lues: int,
+        statut: Statut,
+        message: str,
+    ) -> None:
         debut, fin = _local_times(result, now)
         lines.append(
             JournalLine(
@@ -122,7 +118,7 @@ def dbt_lines(
                 pipeline=pipeline,
                 etape=etape,
                 fichier_entree=".".join(source),
-                cible=".".join(_relation(manifest, unique_id)),
+                cible=".".join(cible),
                 heure_debut=debut,
                 heure_fin=fin,
                 lignes_traitees=lues,
@@ -131,7 +127,69 @@ def dbt_lines(
                 message=message,
             )
         )
+
+    # dbt runs the tests of a source, never the source: its failures would leave no trace.
+    for unique_id, tests in failed.items():
+        if unique_id in manifest["sources"]:
+            relation = _relation(manifest, unique_id)
+            add(relation, relation, tests[0], 0, "error", _failed_names(tests, manifest))
+
+    for result in results:
+        unique_id = result["unique_id"]
+        node = manifest["nodes"][unique_id]
+        if node["resource_type"] == "test":
+            continue
+        tests = failed.get(unique_id, [])
+        is_view = node["config"]["materialized"] == "view"
+        if is_view and result["status"] in ("success", "skipped") and not tests:
+            continue
+        cible = _relation(manifest, unique_id)
+        source = cible if is_view else _relation(manifest, SOURCES[unique_id])
+        if result["status"] == "skipped":
+            add(source, cible, result, 0, "skip", "non construit : échec d'une étape précédente")
+        elif result["status"] != "success":
+            # On one line: dbt messages span several.
+            message = f"échec : {' '.join((result['message'] or '').split())}"
+            add(source, cible, result, 0, "error", message)
+        else:
+            parts = []
+            if not is_view:
+                parts.append(f"écrites : {result['adapter_response'].get('rows_affected', 0)}")
+            if tests:
+                parts.append(_failed_names(tests, manifest))
+            lues = 0 if is_view else count_rows(*source)
+            add(source, cible, result, lues, "error" if tests else "ok", " ; ".join(parts))
     return lines
+
+
+def read_build_results(target_dir: Path) -> dict[str, Any]:
+    """Read the results of the last dbt build, not journaled yet.
+
+    Args:
+        target_dir: The folder of the dbt artifacts.
+
+    Returns:
+        The content of run_results.json.
+
+    Raises:
+        FileNotFoundError: No build since the last journaled one (dbt stopped before running).
+        ValueError: The file was written by another command (compile, test...).
+    """
+    results = json.loads((target_dir / "run_results.json").read_text(encoding="utf-8"))
+    which = results["args"]["which"]
+    if which != "build":
+        raise ValueError(f"run_results.json comes from dbt {which}, not from dbt build")
+    return results
+
+
+def mark_journaled(target_dir: Path) -> None:
+    """Rename run_results.json once its lines are written, so that a run is journaled once.
+
+    Args:
+        target_dir: The folder of the dbt artifacts.
+    """
+    path = target_dir / "run_results.json"
+    path.replace(target_dir / "run_results.journaled.json")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -167,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
     )
-    run_results = json.loads((args.target_dir / "run_results.json").read_text(encoding="utf-8"))
+    run_results = read_build_results(args.target_dir)
     manifest = json.loads((args.target_dir / "manifest.json").read_text(encoding="utf-8"))
     with psycopg.connect(args.target) as conn:
 
@@ -184,6 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.info(
             "%s: %s, read %d, %s", line.cible, line.statut, line.lignes_traitees, line.message
         )
+    mark_journaled(args.target_dir)
     return 0
 
 

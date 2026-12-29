@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from etl.dbt_journal import SOURCES, dbt_lines
+from etl.dbt_journal import SOURCES, dbt_lines, mark_journaled, read_build_results
 
 NOW = datetime(2026, 12, 30, 10, 0)
 SNAP = "snapshot.nova_shop.snap_clients"
 DIM = "model.nova_shop.dim_client"
 VIEW = "model.nova_shop.stg_ventes"
 TEST = "test.nova_shop.unique_dim_client_client_sk.abc"
+SOURCE = "source.nova_shop.oltp_src.clients"
+SOURCE_TEST = "test.nova_shop.source_unique_clients_client_id.def"
+VIEW_TEST = "test.nova_shop.unique_stg_ventes_vente_id.ghi"
 
 MANIFEST: dict[str, Any] = {
-    "sources": {
-        "source.nova_shop.oltp_src.clients": {"schema": "oltp_src", "identifier": "clients"}
-    },
+    "sources": {SOURCE: {"schema": "oltp_src", "identifier": "clients"}},
     "nodes": {
         SNAP: {
             "schema": "dev_snapshots",
@@ -45,6 +49,18 @@ MANIFEST: dict[str, Any] = {
             "resource_type": "test",
             "attached_node": DIM,
             "depends_on": {"nodes": [DIM]},
+        },
+        SOURCE_TEST: {
+            "name": "source_unique_clients_client_id",
+            "resource_type": "test",
+            "attached_node": None,
+            "depends_on": {"nodes": [SOURCE]},
+        },
+        VIEW_TEST: {
+            "name": "unique_stg_ventes_vente_id",
+            "resource_type": "test",
+            "attached_node": VIEW,
+            "depends_on": {"nodes": [VIEW]},
         },
     },
 }
@@ -125,13 +141,57 @@ def test_a_table_skipped_by_dbt_is_a_skip() -> None:
     assert line.heure_debut == line.heure_fin
 
 
+def test_a_failed_source_test_writes_an_error_line_for_the_source() -> None:
+    (error, skipped) = lines(result(SOURCE_TEST, "fail"), result(SNAP, "skipped"))
+
+    assert (error.cible, error.statut) == ("oltp_src.clients", "error")
+    assert error.message == "tests en échec : source_unique_clients_client_id"
+    assert (skipped.cible, skipped.statut) == ("dev_snapshots.snap_clients", "skip")
+
+
+def test_a_failed_view_writes_an_error_line() -> None:
+    (line,) = lines(result(VIEW, "error", message="column absent"))
+
+    assert (line.cible, line.statut) == ("dev_staging.stg_ventes", "error")
+    assert line.message == "échec : column absent"
+
+
+def test_a_failed_test_on_a_view_writes_an_error_line() -> None:
+    (line,) = lines(result(VIEW, "success"), result(VIEW_TEST, "fail"))
+
+    assert (line.cible, line.statut) == ("dev_staging.stg_ventes", "error")
+    assert line.message == "tests en échec : unique_stg_ventes_vente_id"
+
+
+def write_run_results(folder: Path, which: str) -> None:
+    """Write a minimal run_results.json, as left by a dbt command."""
+    content = json.dumps({"args": {"which": which}, "results": []})
+    (folder / "run_results.json").write_text(content, encoding="utf-8")
+
+
+def test_run_results_of_another_command_are_refused(tmp_path: Path) -> None:
+    write_run_results(tmp_path, "compile")
+
+    with pytest.raises(ValueError, match="compile"):
+        read_build_results(tmp_path)
+
+
+def test_a_run_is_journaled_once(tmp_path: Path) -> None:
+    # A build stopped before its first node leaves the results of the previous run in place.
+    write_run_results(tmp_path, "build")
+
+    assert read_build_results(tmp_path)["results"] == []
+    mark_journaled(tmp_path)
+
+    with pytest.raises(FileNotFoundError):
+        read_build_results(tmp_path)
+
+
 def test_every_table_of_the_warehouse_has_a_declared_source() -> None:
-    assert sorted(node.rsplit(".", 1)[1] for node in SOURCES) == [
-        "dim_categorie",
-        "dim_client",
-        "dim_date",
-        "dim_produit",
-        "fct_ventes",
-        "snap_clients",
-        "snap_produits",
-    ]
+    dbt = Path(__file__).parents[2] / "dbt"
+    marts = {path.stem for path in (dbt / "models" / "marts").glob("*.sql")}
+    text = (dbt / "snapshots" / "_snapshots.yml").read_text(encoding="utf-8")
+    snapshots = set(re.findall(r"^  - name: (\w+)$", text, flags=re.MULTILINE))
+
+    assert marts and snapshots
+    assert {node.rsplit(".", 1)[1] for node in SOURCES} == marts | snapshots
