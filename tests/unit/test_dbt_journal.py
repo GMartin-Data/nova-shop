@@ -1,0 +1,137 @@
+"""Journal lines built from the dbt artifacts (synthetic run_results.json and manifest.json)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from etl.dbt_journal import SOURCES, dbt_lines
+
+NOW = datetime(2026, 12, 30, 10, 0)
+SNAP = "snapshot.nova_shop.snap_clients"
+DIM = "model.nova_shop.dim_client"
+VIEW = "model.nova_shop.stg_ventes"
+TEST = "test.nova_shop.unique_dim_client_client_sk.abc"
+
+MANIFEST: dict[str, Any] = {
+    "sources": {
+        "source.nova_shop.oltp_src.clients": {"schema": "oltp_src", "identifier": "clients"}
+    },
+    "nodes": {
+        SNAP: {
+            "schema": "dev_snapshots",
+            "alias": "snap_clients",
+            "resource_type": "snapshot",
+            "config": {"materialized": "snapshot"},
+        },
+        DIM: {
+            "schema": "dev_marts",
+            "alias": "dim_client",
+            "resource_type": "model",
+            "config": {"materialized": "table"},
+        },
+        VIEW: {
+            "schema": "dev_staging",
+            "alias": "stg_ventes",
+            "resource_type": "model",
+            "config": {"materialized": "view"},
+        },
+        TEST: {
+            "name": "unique_dim_client_client_sk",
+            "resource_type": "test",
+            "attached_node": DIM,
+            "depends_on": {"nodes": [DIM]},
+        },
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def paris(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run in the time zone of the chain: dbt writes its times in UTC."""
+    monkeypatch.setenv("TZ", "Europe/Paris")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def result(node: str, status: str, rows: int | None = None, message: str = "") -> dict[str, Any]:
+    """Build one entry of run_results.json, executed in one second from 09:00 UTC."""
+    timing = [
+        {
+            "name": "execute",
+            "started_at": "2026-12-30T09:00:00.000000Z",
+            "completed_at": "2026-12-30T09:00:01.000000Z",
+        }
+    ]
+    return {
+        "unique_id": node,
+        "status": status,
+        "timing": [] if status == "skipped" else timing,
+        "adapter_response": {} if rows is None else {"rows_affected": rows},
+        "message": message,
+    }
+
+
+def lines(*results: dict[str, Any]) -> list[Any]:
+    """Build the lines, every source holding 500 rows."""
+    return dbt_lines(
+        {"results": list(results)}, MANIFEST, lambda schema, table: 500, "etl2", "dbt_build", NOW
+    )
+
+
+def test_a_snapshot_reads_the_raw_copy() -> None:
+    (line,) = lines(result(SNAP, "success", 45))
+
+    assert (line.fichier_entree, line.cible) == ("oltp_src.clients", "dev_snapshots.snap_clients")
+    assert (line.lignes_traitees, line.lignes_rejetees, line.statut) == (500, 0, "ok")
+    assert line.message == "écrites : 45"
+
+
+def test_utc_times_of_dbt_become_local_times() -> None:
+    (line,) = lines(result(DIM, "success", 500))
+
+    assert line.heure_debut == datetime(2026, 12, 30, 10, 0, 0)
+    assert line.heure_fin == datetime(2026, 12, 30, 10, 0, 1)
+
+
+def test_views_and_passing_tests_write_no_line() -> None:
+    assert lines(result(VIEW, "success"), result(TEST, "pass")) == []
+
+
+def test_a_failed_test_turns_the_line_of_its_table_into_an_error() -> None:
+    (line,) = lines(result(DIM, "success", 500), result(TEST, "fail"))
+
+    assert line.statut == "error"
+    assert line.message == "écrites : 500 ; tests en échec : unique_dim_client_client_sk"
+
+
+def test_a_failed_table_is_an_error_with_the_message_of_dbt() -> None:
+    (line,) = lines(result(DIM, "error", message="Database Error\n  column absent"))
+
+    assert (line.statut, line.lignes_traitees) == ("error", 0)
+    assert line.message == "échec : Database Error column absent"
+
+
+def test_a_table_skipped_by_dbt_is_a_skip() -> None:
+    (line,) = lines(result(DIM, "skipped"))
+
+    assert (line.statut, line.lignes_traitees) == ("skip", 0)
+    assert line.heure_debut == line.heure_fin
+
+
+def test_every_table_of_the_warehouse_has_a_declared_source() -> None:
+    assert sorted(node.rsplit(".", 1)[1] for node in SOURCES) == [
+        "dim_categorie",
+        "dim_client",
+        "dim_date",
+        "dim_produit",
+        "fct_ventes",
+        "snap_clients",
+        "snap_produits",
+    ]
