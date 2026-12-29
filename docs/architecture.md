@@ -40,6 +40,11 @@ flowchart LR
 | Passage OLTP → OLAP | copie Python intégrale dans le schéma `oltp_src`, puis dbt | dbt ne lit qu'une base ; l'entrepôt n'interroge jamais la production en direct ; la copie est une étape journalisée comme les autres ; aucun mot de passe stocké en base | `postgres_fdw` (tables étrangères) : zéro copie, mais couplage direct à la production et identifiants dans un *user mapping* |
 | Séparable physiquement | les deux bases ne se lisent jamais l'une l'autre | passer à deux serveurs ne demanderait que de changer une chaîne de connexion | — |
 | Historisation | `dbt snapshot`, stratégie `check` sur les colonnes métier | imposé par le brief ; une version n'est créée que si une valeur change | stratégie `timestamp` sur `updated_at` |
+| Colonnes comparées par le snapshot | valeurs métier seulement, listées une à une ; ni `date_traitement`, ni `updated_at` | une date technique qui bouge n'est pas un changement du client ou du produit | `check_cols: all` : une version par réécriture de la ligne |
+| Clé de substitution | `dbt_scd_id` du snapshot, renommé `client_sk` / `produit_sk` | unique par version, stable d'une exécution à l'autre, sans paquet dbt à installer | numéro séquentiel : changerait à chaque reconstruction de la dimension |
+| Version courante | `valide_au` à `NULL` et `est_courant` | défaut de dbt ; l'indicateur évite aux analystes de connaître la convention | date lointaine (`9999-12-31`) |
+| Horloge | `Europe/Paris` sur les deux bases (`sql/02_timezone.sql`), comme le poste qui lance l'ETL | PostgreSQL est en UTC par défaut : `valide_du` précéderait d'une ou deux heures la `date_traitement` du chargement qui l'a causé | UTC partout : plus robuste, mais toutes les colonnes `timestamp` seraient à revoir |
+| Chargement des faits | incrémental, ajout seul des `vente_id` absents | une vente n'est jamais modifiée et garde la version courante au moment de son chargement | reconstruction complète : rattacherait les anciennes ventes aux versions du jour |
 | Transformations Python | pandas | 5 000 lignes : un moteur distribué serait un surcoût sans bénéfice | PySpark |
 | Lecture des CSV | tout en texte (`dtype=str`, `keep_default_na=False`), puis typage explicite par les règles | `06000` garde son zéro ; un texte comme `NULL` ou `NA` reste une valeur, pas une donnée manquante | lecture typée par pandas : zéros perdus, une vingtaine de mots changés en vides sans avertissement |
 | Plusieurs défauts sur une ligne | un seul motif, le premier dans un ordre fixe et documenté (ventes : types → client et produit existants → date non future → montant) | certaines règles dépendent d'autres : un montant ne se contrôle pas sans prix connu ni quantité entière | tous les motifs : rejets en cascade, motifs absurdes |
@@ -61,11 +66,11 @@ flowchart LR
 | Lots CSV (`data/lot1/`, `data/lot2/`) | sources, état complet de chaque fichier ; `ventes.csv` à partir du lot 2 | CSV UTF-8 | fournis |
 | Serveur `pg-novashop` | héberge les deux bases métier ; rôles communs | PostgreSQL 18, conteneur, port hôte 5434 | en place |
 | Base `novashop_oltp`, schéma `oltp` | production : `clients`, `categories`, `produits`, `ventes` (clés primaires et étrangères), `rejets` (ligne refusée et motif) | PostgreSQL | en place : tables créées (`sql/20_oltp_tables.sql`), chargées par l'ETL 1 (lots 1 et 2) |
-| Base `novashop_olap`, schéma `oltp_src` | copie brute des tables OLTP, point d'entrée de dbt | PostgreSQL | partiel : base et schéma vides, copie en phase 3 |
-| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : schéma vide, snapshots en phase 3 |
-| Schéma `staging` | vues de nettoyage et de renommage (`stg_*`) | dbt | partiel : schéma vide, vues en phase 3 |
-| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | partiel : schéma vide, flocon en phase 3 |
-| Schémas `dev_*` | bac à sable de développement dbt, isolé des schémas réels | dbt, cible `dev` | prévu |
+| Base `novashop_olap`, schéma `oltp_src` | copie brute des 4 tables OLTP (sans `rejets`), point d'entrée de dbt | PostgreSQL | en place : tables créées par `sql/21_oltp_src_tables.sql`, remplies par `etl/warehouse.py` |
+| Schéma `snapshots` | historique des clients et produits (`snap_clients`, `snap_produits`) ; n'existe nulle part ailleurs, d'où sa sauvegarde partielle dédiée | dbt snapshot | partiel : snapshots vérifiés sur la cible `dev` (`dev_snapshots`) ; schéma réel rempli par Airflow (cible `prod`) en phase 4 |
+| Schéma `staging` | vues `stg_categories` et `stg_ventes` (colonnes métier, clé de date) ; clients et produits passent par les snapshots, qui lisent la copie brute | dbt | partiel : vérifié sur `dev_staging` ; schéma réel en phase 4 |
+| Schéma `marts` | flocon interrogé par les analystes (§ 4) | dbt | partiel : valeurs de contrôle atteintes sur `dev_marts` ; schéma réel en phase 4 |
+| Schémas `dev_*` | bac à sable de développement dbt, isolé des schémas réels (`dbt/macros/generate_schema_name.sql` : seule la cible `prod` écrit dans les vrais noms) | dbt, cible `dev` | en place |
 | Serveur `pg-airflow` | base interne d'Airflow (état des DAG et des tâches), séparée des données métier | PostgreSQL, conteneur | prévu |
 
 ### 3.2 Traitements
@@ -73,9 +78,10 @@ flowchart LR
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
 | ETL 1 (`etl/`) | lit un lot, applique les règles du brief (dédoublonnage, `NULL`, casse, formats, clés étrangères, cohérence des montants), écrit les rejets avec leur motif, charge l'OLTP par upsert idempotent (ventes : insertion seule) ; une transaction par fichier ; `python -m etl --lot lot1` | Python, pandas, psycopg | en place |
-| EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` | Python, psycopg | prévu |
-| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : `dbt_project.yml` et connexion vérifiés, modèles en phase 3 |
-| Journal (`etl/journal.py`) | écrit `etl_log.csv` : une ligne par fichier et par étape (12 colonnes, statut `ok`, `skip` ou `error`) ; `lignes_traitees` = lignes lues, bilan détaillé dans `message` | Python (`csv`) | partiel : écrit par l'ETL 1 ; lignes de la copie vers l'OLAP et des modèles de l'entrepôt en phase 3 |
+| EL OLTP → OLAP (`etl/`) | recopie intégralement les tables OLTP dans `oltp_src` (`truncate` puis `copy`, une transaction par table) ; `python -m etl.warehouse` | Python, psycopg | en place |
+| Projet dbt (`dbt_project.yml`, `dbt/`) | snapshots, modèles `stg_*`, `dim_*`, `fct_ventes`, tests de données | dbt-core 1.12, dbt-postgres | partiel : tout le projet vérifié sur la cible `dev` ; cible `prod` en phase 4 |
+| Journal (`etl/journal.py`) | écrit `etl_log.csv` : une ligne par fichier et par étape, puis une par table de l'entrepôt alimentée (12 colonnes, statut `ok`, `skip` ou `error`) ; `lignes_traitees` = lignes lues, bilan détaillé dans `message` | Python (`csv`) | en place : ETL 1, copie, tables dbt |
+| Journal de dbt (`etl/dbt_journal.py`) | après un `dbt build`, traduit `target/run_results.json` en lignes du journal ; un test en échec met en `error` la ligne de sa table | Python | en place, lancé à la main ; par le DAG en phase 4 |
 | Alerte (`etl/`) | sur échec d'une tâche, envoie un message qui nomme le pipeline (`dag_id`) et l'étape (`task_id`) | Python (`urllib`), webhook Discord | prévu |
 
 Chaîne d'un fichier dans l'ETL 1, en une transaction : le fichier est chargé en entier, rejets compris, ou pas du tout.
@@ -122,7 +128,7 @@ flowchart LR
 | Typage | vérification des types sur `etl/` et `tests/`, mode `standard` ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
 | CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | en place |
 | Protection de `main` | aucun push direct : tout passe par une PR, mergée seulement si la CI (`quality`) est verte ; merge commit seul, suppression et push forcé interdits | ruleset GitHub | en place |
-| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | partiel : pytest dans la CI, règles ETL testées (lecture, règles par fichier, conversion des lignes, journal) ; tests de l'entrepôt et acceptation automatisée en phase 3 |
+| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | en place : pytest dans la CI ; tests dbt à chaque `dbt build` ; acceptation (`tests/acceptance/`) lancée sur l'entrepôt chargé, hors CI |
 
 ## 4. Modèle de données
 
@@ -198,8 +204,9 @@ erDiagram
         text nom
         text prenom
         text email
+        text adresse
         text ville
-        char code_postal
+        text code_postal
         timestamp valide_du
         timestamp valide_au
         boolean est_courant
@@ -240,7 +247,10 @@ Points de modélisation :
 
 - `valide_du` et `valide_au` sont des dates **techniques** : l'heure du snapshot qui a vu le changement, pas la date métier du changement.
 - Chaque vente est rattachée à la version **courante** du client et du produit au moment de son chargement (exigence du brief). La table étant incrémentale, une vente déjà chargée garde la version qu'elle avait ; une reconstruction complète la rattacherait à la version courante du jour.
-- Types et clés de substitution indicatifs : fixés à l'implémentation.
+- `adresse` est ajoutée au schéma du brief : sans elle, un client qui déménage dans la même ville aurait deux versions identiques à l'œil, et l'ancienne adresse que le brief veut garder ne serait pas visible.
+- `telephone` et `date_naissance` restent dans `snapshots` : `marts` n'expose que ce qui sert à l'analyse. Un changement de téléphone crée donc une version que `dim_client` ne permet pas de distinguer.
+- `jour_semaine` suit la norme ISO : 1 = lundi, 7 = dimanche.
+- **Limite** : une ligne supprimée dans la source reste « courante » dans l'entrepôt (comportement par défaut de dbt). Le brief n'en dit rien, et l'ETL 1 ne supprime jamais.
 
 ## 5. Orchestration d'un lot
 

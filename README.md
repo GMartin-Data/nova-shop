@@ -8,7 +8,9 @@ Composants, décisions et diagrammes : [`docs/architecture.md`](docs/architectur
 
 Phase 1 (socle) : serveur PostgreSQL, rôles, bases et schémas, comptes de service, outillage qualité, projet dbt minimal.
 
-Phase 2 (ETL 1) : les lots CSV se chargent dans la base de production (OLTP), avec rejets tracés et journal. L'entrepôt (OLAP) reste vide : il arrive en phase 3.
+Phase 2 (ETL 1) : les lots CSV se chargent dans la base de production (OLTP), avec rejets tracés et journal.
+
+Phase 3 (entrepôt) : les tables OLTP sont copiées dans l'entrepôt, où dbt historise clients et produits et construit le flocon. Les valeurs de contrôle du brief sont atteintes après chaque lot sur la cible de développement (`dev_*`) ; les schémas réels seront remplis par Airflow, en phase 4.
 
 ## Prérequis
 
@@ -130,6 +132,8 @@ Une ligne par fichier et par exécution, avec les 12 colonnes du brief (`date_tr
 - `message` donne le reste du bilan : `valides : 550 ; doublons écartés : 3 ; écrites : 95 ; inchangées : 455`. À la relance d'un lot, `écrites` vaut 0.
 - `date_traitement` est la même valeur que dans les tables : le journal se relie aux lignes que chaque exécution a écrites.
 
+Les étapes de l'entrepôt y ajoutent **une ligne par table alimentée** : `fichier_entree` nomme alors la table lue (`oltp.clients`), `cible` la table écrite, `lignes_traitees` les lignes lues.
+
 ### Sens de `date_traitement`
 
 Dans les tables `oltp`, `date_traitement` est la date du **dernier changement** de la ligne : posée à l'insertion, remise à jour seulement si une valeur change. Pour une ligne jamais modifiée, c'est sa date d'entrée ; pour une ligne modifiée, la date du lot qui a apporté ses valeurs actuelles. `updated_at` est le temps de la source ; `date_traitement`, celui de la chaîne.
@@ -140,16 +144,65 @@ Dans les tables `oltp`, `date_traitement` est la date du **dernier changement** 
 
 **Vente corrigée par la source.** Une vente déjà chargée n'est jamais modifiée ni comparée (`on conflict do nothing`) : si un lot futur la redonnait avec d'autres valeurs, l'écart passerait inaperçu et le journal la compterait parmi les `inchangées`. Sans effet sur les lots fournis (le lot 2 est le premier à contenir des ventes). Un vrai système comparerait la vente reçue à celle en base et rejetterait l'écart.
 
+## Alimenter l'entrepôt (ETL 2)
+
+Après **chaque** lot, trois commandes, dans cet ordre :
+
+```bash
+export PGHOST=localhost PGPORT=5434 PGUSER=<votre utilisateur>
+uv run python -m etl.warehouse      # copie intégrale oltp → oltp_src
+uv run dbt build                    # snapshots, modèles et tests (cible dev : schémas dev_*)
+uv run python -m etl.dbt_journal    # une ligne de journal par table alimentée
+```
+
+- **Un passage par lot.** Le snapshot ne voit que l'état présent : charger deux lots avant de le lancer perdrait les versions du premier, sans moyen de les retrouver.
+- **Relancer ne change rien** : aucune valeur modifiée, donc aucune version ; aucune vente nouvelle, donc aucun ajout.
+- **Jamais `--full-refresh`** sur `fct_ventes` : les anciennes ventes seraient rattachées aux versions du jour.
+
+Contrôle, avec le dernier lot chargé :
+
+```bash
+uv run pytest tests/acceptance --lot lot2 --schema-prefix dev_
+```
+
+| Table | Après lot 1 | Après lot 2 |
+|---|---|---|
+| `dim_client` | 500 | 595 |
+| `dim_produit` | 80 | 95 |
+| `dim_categorie` | 8 | 9 |
+| `fct_ventes` | 0 | 5 000 |
+
+## Rejouer depuis zéro
+
+**Efface les deux bases, historique compris.** Les lots CSV suffisent à tout reconstruire, sauf les dates de version (`valide_du`), qui seront celles du rejeu.
+
+```bash
+ls sql/                             # doit exister AVANT le démarrage (voir plus bas)
+docker compose down -v              # supprime le conteneur et son volume
+docker compose up -d --wait
+ops/bootstrap_db.sh
+ops/check_foundation.sh
+ops/set_passwords.sh                # les mots de passe vivaient dans le volume
+ops/check_logins.sh
+mv data/etl_log.csv data/etl_log_ancien.csv   # facultatif : repartir d'un journal vide
+```
+
+Puis, pour `lot1` et ensuite `lot2` : [charger le lot](#charger-un-lot-etl-1), [alimenter l'entrepôt](#alimenter-lentrepôt-etl-2), contrôler.
+
+Si le dossier `sql/` manque au premier `docker compose up`, Docker le crée lui-même, vide et propriété de `root` : `docker compose down`, `sudo rmdir sql`, restaurer le dossier (`git restore sql`), puis redémarrer.
+
 ## Structure
 
 ```
 docker-compose.yml   serveur pg-novashop (PostgreSQL 18, port hôte 5434)
 pyproject.toml       dépendances Python, épinglées (uv.lock)
 dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
-sql/                 NN_*.sql rejouables : rôles, utilisateurs, schémas, tables OLTP
-etl/                 ETL 1 : lecture, règles par fichier, chargement, journal, point d'entrée
+sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schémas, tables OLTP, copie brute
+etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal
+dbt/                 snapshots, modèles (staging, marts), macros, tests
 ops/                 amorçage, mots de passe, vérifications
 tests/unit/          tests unitaires (pytest, sans base)
+tests/acceptance/    valeurs de contrôle du brief, sur l'entrepôt chargé
 docs/                architecture
 data/                ignoré par git : lots CSV, etl_log.csv
 ```
@@ -167,4 +220,5 @@ data/                ignoré par git : lots CSV, etl_log.csv
 | Brief | Ici | Raison |
 |---|---|---|
 | projet d'équipe | mené seul, en AI-driven development | contexte de formation individuel |
+| `dim_client` sans adresse | colonne `adresse` ajoutée | le brief veut garder l'ancienne adresse d'un client qui déménage : sans la colonne, elle n'est pas visible |
 | alerte Slack | webhook Discord (phase 4) | même mécanisme (une URL secrète, un `POST` JSON), sans espace ni application à créer |
