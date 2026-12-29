@@ -1,0 +1,9 @@
+# Nothing enters the image unless listed: neither data/ nor .env can slip in.
+*
+!pyproject.toml
+!uv.lock
+!dbt_project.yml
+!etl/
+!dbt/
+!airflow/profiles.yml
+**/__pycache__

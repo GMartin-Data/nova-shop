@@ -10,7 +10,9 @@ Phase 1 (socle) : serveur PostgreSQL, rôles, bases et schémas, comptes de serv
 
 Phase 2 (ETL 1) : les lots CSV se chargent dans la base de production (OLTP), avec rejets tracés et journal.
 
-Phase 3 (entrepôt) : les tables OLTP sont copiées dans l'entrepôt, où dbt historise clients et produits et construit le flocon. Les valeurs de contrôle du brief sont atteintes après chaque lot sur la cible de développement (`dev_*`) ; les schémas réels seront remplis par Airflow, en phase 4.
+Phase 3 (entrepôt) : les tables OLTP sont copiées dans l'entrepôt, où dbt historise clients et produits et construit le flocon. Les valeurs de contrôle du brief sont atteintes après chaque lot sur la cible de développement (`dev_*`).
+
+Phase 4 (orchestration) : Airflow enchaîne toute la chaîne d'un lot, chaque jour ou à la demande, remplit les schémas réels, journalise chaque étape et prévient sur Discord en cas d'échec.
 
 ## Prérequis
 
@@ -24,25 +26,40 @@ Phase 3 (entrepôt) : les tables OLTP sont copiées dans l'entrepôt, où dbt hi
 Chaque script est rejouable et dit, dans son en-tête, quand il a réussi.
 
 ```bash
-# 1. Secret du superutilisateur, utilisé par l'image au premier démarrage seulement
-cp .env.example .env              # puis renseigner POSTGRES_PASSWORD (openssl rand -base64 32)
+# 1. Secrets, dans .env (jamais versionné) : voir le tableau ci-dessous
+cp .env.example .env
 
 # 2. Dépendances et contrôles avant commit
 uv sync
 uv run pre-commit install
 
-# 3. Serveur PostgreSQL 18, sur 127.0.0.1:5434 uniquement
-docker compose up -d
-docker compose ps                 # pg-novashop doit être (healthy)
+# 3. Serveur PostgreSQL 18 seul, sur 127.0.0.1:5434 uniquement (Airflow attend l'étape 5)
+docker compose up -d --wait pg-novashop
 
 # 4. Rôles, bases, schémas et tables OLTP, joués en postgres par le socket du conteneur
 ops/bootstrap_db.sh               # finit par « Bootstrap done »
 ops/check_foundation.sh           # tout « OK » : bases et schémas possédés par engineer
 
-# 5. Mots de passe des comptes de connexion, écrits dans ~/.pgpass (chmod 600)
+# 5. Mots de passe des comptes de connexion, écrits dans ~/.pgpass (chmod 600) ;
+#    celui d'etl_service aussi dans ~/.config/nova_shop/pgpass, pour Airflow
 ops/set_passwords.sh              # n'affiche aucun secret ; chaque relance les renouvelle
 ops/check_logins.sh               # connexion depuis l'hôte sans saisir de mot de passe
+
+# 6. Airflow (construit l'image au premier lancement)
+docker compose up -d --wait
+ops/check_airflow.sh              # tout « OK » : DAG importé, horloge, accès aux deux bases
 ```
+
+| Variable de `.env` | Rôle | Valeur |
+|---|---|---|
+| `POSTGRES_PASSWORD` | superutilisateur, utilisé par l'image au premier démarrage | `openssl rand -hex 32` |
+| `AIRFLOW_DB_PASSWORD` | base interne d'Airflow ; lettres et chiffres seulement (placé dans une URL) | `openssl rand -hex 32` |
+| `AIRFLOW_FERNET_KEY` | chiffrement des secrets dans cette base | `openssl rand -base64 32 \| tr '+/' '-_'` |
+| `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET` | jetons entre services Airflow, sessions de l'interface | `openssl rand -hex 32` |
+| `DISCORD_WEBHOOK_URL` | salon qui reçoit les alertes ; vide : échec noté dans les logs seulement | paramètres du salon, « Intégrations » |
+| `AIRFLOW_UID` | facultatif, si `id -u` n'est pas 1000 : les conteneurs écrivent dans `data/` à votre nom | `id -u` |
+
+Si Airflow refuse de démarrer avec `bind source path does not exist: …/.config/nova_shop`, l'étape 5 n'a pas été faite.
 
 Si `ops/bootstrap_db.sh` échoue sur `/sql/…: No such file or directory`, le dossier `sql/` a été supprimé puis recréé (par exemple par un `git checkout` vers un commit qui ne le contient pas) alors que le conteneur tournait : le montage pointe encore vers l'ancien dossier. `docker compose restart pg-novashop` refait le montage ; la base, dans son volume, n'est pas touchée.
 
@@ -144,7 +161,32 @@ Dans les tables `oltp`, `date_traitement` est la date du **dernier changement** 
 
 **Vente corrigée par la source.** Une vente déjà chargée n'est jamais modifiée ni comparée (`on conflict do nothing`) : si un lot futur la redonnait avec d'autres valeurs, l'écart passerait inaperçu et le journal la compterait parmi les `inchangées`. Sans effet sur les lots fournis (le lot 2 est le premier à contenir des ventes). Un vrai système comparerait la vente reçue à celle en base et rejetterait l'écart.
 
-## Alimenter l'entrepôt (ETL 2)
+## Lancer la chaîne avec Airflow
+
+C'est la voie normale : elle seule remplit les schémas réels (`snapshots`, `staging`, `marts`). Les commandes à la main des sections voisines servent au développement.
+
+```bash
+airflow() { docker compose exec airflow-scheduler airflow "$@"; }
+
+airflow dags unpause novashop_lot                            # activer : lance AUSSITÔT une exécution
+airflow dags trigger novashop_lot                            # prochain lot
+airflow dags trigger novashop_lot --conf '{"lot": "lot2"}'   # un lot précis
+```
+
+Interface : <http://localhost:8080>. Elle n'a pas de page de connexion : elle n'est publiée que sur la boucle locale du poste.
+
+- **Quel lot ?** Sans paramètre : le premier dont la chaîne n'a pas encore abouti (table `oltp_src.lots_charges`), sinon le dernier. Un lot en échec est donc repris à l'exécution suivante. Avec `lot`, l'ordre est à votre charge : charger le lot 2 avant le lot 1 perdrait l'historique du premier.
+- **Planification** : chaque jour à 12 h, heure de Paris ; une seule exécution et une seule tâche à la fois, car `etl_log.csv` n'a pas de verrou.
+- **Échec** : la tâche passe en rouge, les suivantes ne partent pas, une ligne `error` est écrite au journal et un message part sur Discord. Il nomme le pipeline et l'étape, sans le texte de l'erreur, qui peut citer des données : le détail est dans le journal et dans les logs de la tâche. Une étape arrêtée après 10 minutes laisse aussi sa ligne `error`.
+- **Après une modification** de `etl/` ou de `dbt/` : `docker compose up -d --build`, car le code est dans l'image. Les DAG, eux, sont relus automatiquement.
+
+Contrôle, avec le dernier lot chargé (`PGHOST`, `PGPORT` et `PGUSER` posés comme ci-dessous) :
+
+```bash
+uv run pytest tests/acceptance --lot lot2
+```
+
+## Alimenter l'entrepôt à la main (ETL 2)
 
 Après **chaque** lot, trois commandes, dans cet ordre :
 
@@ -159,7 +201,7 @@ uv run python -m etl.dbt_journal    # une ligne de journal par table alimentée
 - **Relancer ne change rien** : aucune valeur modifiée, donc aucune version ; aucune vente nouvelle, donc aucun ajout.
 - **`--full-refresh` est sans effet** sur `fct_ventes` (`full_refresh=false`) : il rattacherait les anciennes ventes aux versions du jour.
 - **Toujours `dbt build` en entier** (ou `--select source:oltp_src+`) : les tests de la copie brute passent d'abord et arrêtent la chaîne avant qu'une vente sans client ou sans produit n'entre dans `fct_ventes`.
-- `etl.dbt_journal` traite chaque exécution **une seule fois** : si dbt s'arrête avant de rien construire, il sort en erreur au lieu de rejournaliser l'exécution précédente.
+- `etl.dbt_journal` traite chaque exécution **une seule fois** : si dbt s'arrête avant de rien construire, il écrit une ligne `error` et sort en erreur, au lieu de rejournaliser l'exécution précédente.
 
 Contrôle, avec le dernier lot chargé :
 
@@ -180,27 +222,30 @@ uv run pytest tests/acceptance --lot lot2 --schema-prefix dev_
 
 ```bash
 ls sql/                             # doit exister AVANT le démarrage (voir plus bas)
-docker compose down -v              # supprime le conteneur et son volume
-docker compose up -d --wait
+docker compose down -v              # supprime les conteneurs et leurs volumes, Airflow compris
+docker compose up -d --wait pg-novashop
 ops/bootstrap_db.sh
 ops/check_foundation.sh
 ops/set_passwords.sh                # les mots de passe vivaient dans le volume
 ops/check_logins.sh
 mv data/etl_log.csv data/etl_log_ancien.csv   # facultatif : repartir d'un journal vide
+docker compose up -d --wait
+ops/check_airflow.sh
 ```
 
-Puis, pour `lot1` et ensuite `lot2` : [charger le lot](#charger-un-lot-etl-1), [alimenter l'entrepôt](#alimenter-lentrepôt-etl-2), contrôler.
+Puis [activer le DAG](#lancer-la-chaîne-avec-airflow) : l'exécution qui part aussitôt charge le lot 1. Contrôler, déclencher le lot 2, contrôler.
 
 Si le dossier `sql/` manque au premier `docker compose up`, Docker le crée lui-même, vide et propriété de `root` : `docker compose down`, `sudo rmdir sql`, restaurer le dossier (`git restore sql`), puis redémarrer.
 
 ## Structure
 
 ```
-docker-compose.yml   serveur pg-novashop (PostgreSQL 18, port hôte 5434)
+docker-compose.yml   serveur pg-novashop (PostgreSQL 18, port hôte 5434), Airflow et sa base
+airflow/             image (Dockerfile), profil dbt de production, DAG (dags/)
 pyproject.toml       dépendances Python, épinglées (uv.lock)
 dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
 sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schémas, tables OLTP, copie brute
-etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal
+etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal, choix du lot, alerte
 dbt/                 snapshots, modèles (staging, marts), macros, tests
 ops/                 amorçage, mots de passe, vérifications
 tests/unit/          tests unitaires (pytest, sans base)
@@ -212,7 +257,7 @@ data/                ignoré par git : lots CSV, etl_log.csv
 ## Qualité
 
 - **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, pyright, sqlfluff, shellcheck, gitleaks.
-- **Typage** : `uv run pyright` (mode `standard`, avec `pandas-stubs`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
+- **Typage** : `uv run pyright` sur `etl/` et `tests/` (mode `standard`, avec `pandas-stubs` ; le DAG, lui, est importé dans l'image par `ops/check_airflow.sh`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
 - **Tests unitaires** : `uv run pytest tests/unit` (sans base de données).
 - **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles, lance les tests unitaires et cherche des secrets dans tout l'historique.
 - **`main` protégée** (ruleset GitHub) : aucun push direct, même pour une correction d'une ligne ; tout passe par une PR, mergée seulement si la CI est verte.
@@ -223,4 +268,4 @@ data/                ignoré par git : lots CSV, etl_log.csv
 |---|---|---|
 | projet d'équipe | mené seul, en AI-driven development | contexte de formation individuel |
 | `dim_client` sans adresse | colonne `adresse` ajoutée | le brief veut garder l'ancienne adresse d'un client qui déménage : sans la colonne, elle n'est pas visible |
-| alerte Slack | webhook Discord (phase 4) | même mécanisme (une URL secrète, un `POST` JSON), sans espace ni application à créer |
+| alerte Slack | webhook Discord | même mécanisme (une URL secrète, un `POST` JSON), sans espace ni application à créer |

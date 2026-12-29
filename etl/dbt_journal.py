@@ -220,12 +220,36 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         0: the lines are written, whatever their status (dbt itself reports its failures).
+
+    Raises:
+        FileNotFoundError: dbt stopped before running; an error line is journaled first.
+        ValueError: The last dbt command was not a build; an error line is journaled first.
     """
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
     )
-    run_results = read_build_results(args.target_dir)
+    now = datetime.now()
+    try:
+        run_results = read_build_results(args.target_dir)
+    except (FileNotFoundError, ValueError) as exc:
+        append_journal(
+            args.journal,
+            JournalLine(
+                date_traitement=now,
+                pipeline=args.pipeline,
+                etape=args.etape,
+                fichier_entree="oltp_src",
+                cible="snapshots, marts",
+                heure_debut=now,
+                heure_fin=now,
+                lignes_traitees=0,
+                lignes_rejetees=0,
+                statut="error",
+                message=f"échec : aucun compte rendu de dbt build ({type(exc).__name__})",
+            ),
+        )
+        raise
     manifest = json.loads((args.target_dir / "manifest.json").read_text(encoding="utf-8"))
     with psycopg.connect(args.target) as conn:
 
@@ -234,9 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             row = conn.execute(query).fetchone()
             return row[0] if row else 0
 
-        lines = dbt_lines(
-            run_results, manifest, count_rows, args.pipeline, args.etape, datetime.now()
-        )
+        lines = dbt_lines(run_results, manifest, count_rows, args.pipeline, args.etape, now)
     for line in lines:
         append_journal(args.journal, line)
         logger.info(

@@ -29,12 +29,18 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.isort]
+# The folder airflow/ of the repository is not the airflow package.
+known-third-party = ["airflow"]
+
 [tool.pytest.ini_options]
 # The etl package lives at the repository root and is not installed: make it importable.
 pythonpath = ["."]
 
 [tool.pyright]
 # The engine of Pylance: the editor and the gate report the same errors.
+# airflow/dags is left out: Airflow is installed in its image only; ops/check_airflow.sh
+# imports the DAG there.
 include = ["etl", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

@@ -19,7 +19,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from etl.journal import JournalLine, Statut, append_journal
+from etl.journal import JournalLine, Statut, append_journal, journal_sigterm
 from etl.oltp import CATEGORIE_COLUMNS, CLIENT_COLUMNS, PRODUIT_COLUMNS, VENTE_COLUMNS
 
 logger = logging.getLogger(__name__)
@@ -187,6 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
     )
+    journal_sigterm()
     now = datetime.now()  # read once: the same date_traitement on every journal line
     try:
         for table in RAW_TABLES:
