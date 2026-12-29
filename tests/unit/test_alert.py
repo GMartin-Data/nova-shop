@@ -44,8 +44,8 @@ def webhook(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
 
 
 def test_the_message_names_the_pipeline_and_the_step() -> None:
-    message = alert_message("novashop_lot", "clients", "manual__1", "RuntimeError")
-    for expected in ("novashop_lot", "clients", "manual__1", "RuntimeError"):
+    message = alert_message("novashop_lot", "clients", "manual__1")
+    for expected in ("novashop_lot", "clients", "manual__1"):
         assert expected in message
 
 
