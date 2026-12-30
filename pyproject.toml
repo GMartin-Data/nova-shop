@@ -21,6 +21,14 @@ dev = [
     "pyright[nodejs]==1.1.414",
     "pytest>=9",
 ]
+# The SLA page, on the host only.
+dashboard = [
+    "streamlit>=1.69,<2",
+]
+
+[tool.uv]
+# uv sync and uv run install both groups; the Airflow image installs none.
+default-groups = ["dev", "dashboard"]
 
 [tool.ruff]
 line-length = 100
@@ -35,13 +43,15 @@ known-third-party = ["airflow"]
 
 [tool.pytest.ini_options]
 # The etl package lives at the repository root and is not installed: make it importable.
-pythonpath = ["."]
+# dashboard: Streamlit runs app.py with its own folder on the path, not the root.
+pythonpath = [".", "dashboard"]
 
 [tool.pyright]
 # The engine of Pylance: the editor and the gate report the same errors.
 # airflow/dags is left out: Airflow is installed in its image only; ops/check_airflow.sh
 # imports the DAG there.
-include = ["etl", "tests"]
+include = ["etl", "dashboard", "tests"]
+extraPaths = ["dashboard", "tests/unit"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 venvPath = "."

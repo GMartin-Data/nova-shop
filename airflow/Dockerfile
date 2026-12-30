@@ -14,7 +14,7 @@ RUN install -d -o airflow -g 0 -m 775 /opt/nova
 USER airflow
 WORKDIR /opt/nova
 COPY --chown=airflow:0 pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project --no-cache --no-python-downloads
+RUN uv sync --locked --no-default-groups --no-install-project --no-cache --no-python-downloads
 
 COPY --chown=airflow:0 etl/ etl/
 COPY --chown=airflow:0 dbt_project.yml ./

@@ -29,7 +29,8 @@ flowchart LR
     STG -- "dbt" --> MARTS
     T -. "une ligne par fichier et par étape" .-> LOG
     LOG --> DASH
-    MARTS --> DASH
+    OLAP -- "pg_dump par cron" --> BK["sauvegardes"]
+    BK -- "âge" --> DASH
 ```
 
 ## 2. Décisions d'architecture
@@ -64,7 +65,9 @@ flowchart LR
 | Fréquence des sauvegardes | historique toutes les 4 h, entrepôt complet une fois par jour | l'historique est irremplaçable ; le reste se reconstruit depuis les CSV | une seule fréquence : trop rare pour l'un, inutile pour l'autre |
 | Rotation des sauvegardes | par âge, après une sauvegarde réussie seulement | une série d'échecs ne détruit jamais la dernière bonne copie | nettoyage séparé, planifié : supprimerait même quand plus rien n'est produit |
 | Compte des sauvegardes | `etl_service` | compte de service déjà présent, qui voit tout l'entrepôt | compte dédié en lecture seule : moins de droits, un compte et un mot de passe de plus |
-| Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
+| Tableau de bord | Streamlit | une page Python versionnée, qui lit directement le journal CSV | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
+| Source des indicateurs | le journal et le nom des sauvegardes, sans connexion aux bases | tout ce qui est mesuré s'y trouve ; aucun mot de passe pour la page | bases interrogées aussi : un compte de plus, sans indicateur de plus |
+| Dépendances du tableau de bord | groupe uv `dashboard`, absent de l'image Airflow | l'image garde ce dont la chaîne a besoin | dépendance commune : plus de 200 Mo de plus dans l'image |
 
 ## 3. Composants
 
@@ -129,17 +132,17 @@ flowchart LR
 | Sauvegarde partielle (`ops/backup.sh snapshots`) | `pg_dump` du seul schéma `snapshots`, toutes les 4 h, gardé 7 jours | `pg_dump`, `cron` | en place |
 | `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | en place |
 | Test de restauration (`ops/check_restore.sh`) | restaure les dernières sauvegardes dans une base jetable et compare chaque table : droits, comptes, contenu | `pg_restore`, `psql` | en place |
-| Tableau de bord SLA | affiche les indicateurs (SLI) et leurs cibles (SLO) calculés depuis le journal et les bases | Streamlit | prévu |
+| Tableau de bord SLA | affiche les indicateurs (SLI) et leurs cibles (SLO) calculés depuis le journal et les fichiers de sauvegarde ([`sla.md`](sla.md)) ; `dashboard/sli.py` calcule, `dashboard/app.py` affiche | Streamlit | en place |
 
 ### 3.5 Qualité du code
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
 | pre-commit | à chaque commit : format des messages, ruff, pyright, sqlfluff, shellcheck, gitleaks | pre-commit | en place |
-| Typage | vérification des types sur `etl/` et `tests/`, mode `standard` (le DAG est contrôlé à l'import, dans l'image, par `ops/check_airflow.sh`) ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
+| Typage | vérification des types sur `etl/`, `dashboard/` et `tests/`, mode `standard` (le DAG est contrôlé à l'import, dans l'image, par `ops/check_airflow.sh`) ; refuse une requête SQL construite à partir de données (`LiteralString`) | pyright, pandas-stubs | en place |
 | CI | sur chaque PR et chaque push vers `main` : rejoue pre-commit, vérifie le message de chaque commit, cherche des secrets dans tout l'historique, lance les tests unitaires | GitHub Actions | en place |
 | Protection de `main` | aucun push direct : tout passe par une PR, mergée seulement si la CI (`quality`) est verte ; merge commit seul, suppression et push forcé interdits | ruleset GitHub | en place |
-| Tests | unitaires (règles ETL, sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | en place : pytest dans la CI ; tests dbt à chaque `dbt build` ; acceptation (`tests/acceptance/`) lancée sur l'entrepôt chargé, hors CI |
+| Tests | unitaires (règles ETL, indicateurs, page du tableau de bord ; sans base), tests dbt, acceptation (valeurs de contrôle après chaque lot) | pytest, dbt | en place : pytest dans la CI ; tests dbt à chaque `dbt build` ; acceptation (`tests/acceptance/`) lancée sur l'entrepôt chargé, hors CI |
 
 ## 4. Modèle de données
 
@@ -330,7 +333,6 @@ flowchart TB
     SCH <-->|"volume monté"| DATA
     PW -- "lecture seule" --> SCH
     SCH -- "échec" --> DISCORD
-    ST --> PG
     ST --> DATA
 ```
 
