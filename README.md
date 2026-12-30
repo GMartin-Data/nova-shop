@@ -14,6 +14,8 @@ Phase 3 (entrepôt) : les tables OLTP sont copiées dans l'entrepôt, où dbt hi
 
 Phase 4 (orchestration) : Airflow enchaîne toute la chaîne d'un lot, chaque jour ou à la demande, remplit les schémas réels, journalise chaque étape et prévient sur Discord en cas d'échec.
 
+Phase 5 (accès) : quatre utilisateurs nominatifs dans les rôles `engineer` et `analyst`, OLTP fermé aux analystes, droits conservés quand dbt recrée les tables, le tout prouvé par des connexions réelles.
+
 ## Prérequis
 
 - Docker et Docker Compose
@@ -65,7 +67,7 @@ Si `ops/bootstrap_db.sh` échoue sur `/sql/…: No such file or directory`, le d
 
 Le superutilisateur ne sert que dans le conteneur : son mot de passe n'est jamais utilisé depuis l'hôte. Aucun script ne contient de mot de passe : `psql`, `pg_dump` et dbt les lisent dans `~/.pgpass`.
 
-L'utilisateur nominatif créé par `sql/01_users.sql` est celui de l'auteur ; ajoutez le vôtre de la même façon (membre d'`engineer`, `set role engineer`) et à la liste `accounts` de `ops/set_passwords.sh`.
+Les utilisateurs nominatifs de `sql/01_users.sql` sont ceux du projet (deux par rôle, `greg` est l'auteur). Rôles, droits, ajout ou retrait d'une personne : [`docs/acces.md`](docs/acces.md).
 
 ### dbt
 
@@ -233,7 +235,7 @@ docker compose up -d --wait
 ops/check_airflow.sh
 ```
 
-Puis [activer le DAG](#lancer-la-chaîne-avec-airflow) : l'exécution qui part aussitôt charge le lot 1. Contrôler, déclencher le lot 2, contrôler.
+Puis [activer le DAG](#lancer-la-chaîne-avec-airflow) : l'exécution qui part aussitôt charge le lot 1. Contrôler, déclencher le lot 2, contrôler. Enfin `ops/check_access.sh`, qui a besoin de tables chargées.
 
 Si le dossier `sql/` manque au premier `docker compose up`, Docker le crée lui-même, vide et propriété de `root` : `docker compose down`, `sudo rmdir sql`, restaurer le dossier (`git restore sql`), puis redémarrer.
 
@@ -244,13 +246,13 @@ docker-compose.yml   serveur pg-novashop (PostgreSQL 18, port hôte 5434), Airfl
 airflow/             image (Dockerfile), profil dbt de production, DAG (dags/)
 pyproject.toml       dépendances Python, épinglées (uv.lock)
 dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
-sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schémas, tables OLTP, copie brute
+sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schémas, tables OLTP, copie brute, droits
 etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal, choix du lot, alerte
 dbt/                 snapshots, modèles (staging, marts), macros, tests
 ops/                 amorçage, mots de passe, vérifications
 tests/unit/          tests unitaires (pytest, sans base)
 tests/acceptance/    valeurs de contrôle du brief, sur l'entrepôt chargé
-docs/                architecture
+docs/                architecture, accès
 data/                ignoré par git : lots CSV, etl_log.csv
 ```
 
@@ -268,4 +270,5 @@ data/                ignoré par git : lots CSV, etl_log.csv
 |---|---|---|
 | projet d'équipe | mené seul, en AI-driven development | contexte de formation individuel |
 | `dim_client` sans adresse | colonne `adresse` ajoutée | le brief veut garder l'ancienne adresse d'un client qui déménage : sans la colonne, elle n'est pas visible |
+| analyst : lecture sur tout l'OLAP | lecture sur `marts` seulement | `oltp_src` et `snapshots` contiennent téléphones et dates de naissance, inutiles à l'analyse (minimisation, RGPD) |
 | alerte Slack | webhook Discord | même mécanisme (une URL secrète, un `POST` JSON), sans espace ni application à créer |

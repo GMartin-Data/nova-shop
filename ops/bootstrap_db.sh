@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bootstrap_db.sh — Creates roles, the two databases (owned by engineer), their schemas
-# and time zone, the OLTP tables and their raw copy in the warehouse.
+# bootstrap_db.sh — Creates roles, the two databases (owned by engineer), their schemas,
+# time zone and access rights, the OLTP tables and their raw copy in the warehouse.
 # Run: ops/bootstrap_db.sh (from anywhere; needs the pg-novashop container up). Replayable.
 # Good when: it ends with "Bootstrap done" and ops/check_foundation.sh passes.
 # Connects as postgres through the container socket (trust auth inside the container):
@@ -43,5 +43,8 @@ psql_admin -d novashop_oltp -f /sql/20_oltp_tables.sql
 echo "== Raw copy tables (OLAP)"
 psql_admin -d novashop_olap -f /sql/21_oltp_src_tables.sql
 psql_admin -d novashop_olap -f /sql/22_lots_charges.sql
+
+echo "== Access rights"
+psql_admin -d novashop_olap -f /sql/30_access.sql
 
 echo "Bootstrap done"

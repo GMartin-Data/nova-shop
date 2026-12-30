@@ -53,6 +53,8 @@ flowchart LR
 | `date_traitement` | date du **dernier changement** de la ligne : posée à l'insertion, remise à jour seulement si une valeur change | dit dans quel lot les valeurs actuelles sont entrées ; même valeur dans le journal, qui se relie ainsi aux tables | date d'entrée figée (dirait « lot 1 » pour une adresse du lot 2) ; date de dernière exécution (ne dit rien) |
 | Contrôle des montants | `montant = quantite × prix` à 0,01 près, avec le prix **courant** de `oltp.produits` | seul prix disponible : l'OLTP ne garde pas d'historique | prix en vigueur à la date de la vente : introuvable ici (limite décrite dans le README) |
 | Vérification des types | pyright + `pandas-stubs`, dans pre-commit et la CI | moteur de Pylance (l'éditeur et la CI disent la même chose) ; refuse une requête SQL construite à partir de données (`LiteralString`) | mypy : accepte une requête construite par f-string |
+| Périmètre de l'analyst | `select` sur `marts` seulement | `oltp_src` et `snapshots` contiennent téléphones et dates de naissance, inutiles à l'analyse | tout l'OLAP, à la lettre du brief : expose ces données sans besoin |
+| Droits sur les tables recréées par dbt | `alter default privileges for role engineer`, par schéma | un `grant` disparaît avec sa table ; tout est créé par `engineer`, une règle par schéma suffit et tous les droits se lisent dans un seul fichier SQL | `grants` de dbt : droits partagés entre SQL et dbt, et `usage` sur le schéma à donner à part |
 | Orchestration | Airflow 3, LocalExecutor | les tâches tournent sur la même machine ; ni file de messages ni workers à opérer | CeleryExecutor (Redis + workers) |
 | Lot d'une exécution planifiée | le premier lot absent de `oltp_src.lots_charges`, sinon le dernier | un lot chargé avant que le précédent soit dans les snapshots ferait perdre une version ; la liste disparaît avec l'entrepôt qu'elle décrit | lire le journal : après un rejeu depuis zéro, un ancien journal ferait sauter le lot 1 |
 | Accès concurrents à `etl_log.csv` | une exécution et une tâche à la fois (`max_active_runs`, `max_active_tasks`) | un réglage, au prix de quelques secondes | verrou de fichier à écrire et à tester |
@@ -118,8 +120,8 @@ flowchart LR
 
 | Composant | Rôle | Technologie | Statut |
 |---|---|---|---|
-| Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur l'OLAP, aucun accès à l'OLTP ; utilisateurs nominatifs dans chacun | PostgreSQL | partiel : rôles créés, propriétaires des bases et schémas, utilisateur `greg` dans `engineer` ; droits de l'analyst et autres utilisateurs en phase 5 |
-| Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture seule pour le développement) ; distincts des comptes humains | PostgreSQL | partiel : comptes créés, connexion vérifiée, `etl_service` agit en `engineer` ; droits de lecture de `dbt_ro` en phase 5 |
+| Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur `marts`, connexion à l'OLTP refusée ; deux utilisateurs nominatifs dans chacun ([`acces.md`](acces.md)) | PostgreSQL | en place : prouvé par `ops/check_access.sh` |
+| Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture de `oltp_src` et `dev_*` pour le développement) ; distincts des comptes humains | PostgreSQL | en place |
 | Sauvegarde complète | `pg_dump` de toute la base OLAP, fichier horodaté | `pg_dump`, `cron` | prévu |
 | Sauvegarde partielle | `pg_dump` du seul schéma `snapshots`, à une autre fréquence | `pg_dump`, `cron` | prévu |
 | `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | en place |

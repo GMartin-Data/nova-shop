@@ -28,6 +28,9 @@ check etl_service novashop_olap "etl_service|engineer"
 check etl_service novashop_oltp "etl_service|engineer"
 check dbt_ro novashop_olap "dbt_ro|dbt_ro"
 check greg novashop_olap "greg|engineer"
+check nora novashop_olap "nora|engineer"
+check lea novashop_olap "lea|lea"
+check samir novashop_olap "samir|samir"
 
 if ((failures > 0)); then
     echo "$failures check(s) failed"

@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 pgpass="${PGPASSFILE:-$HOME/.pgpass}"
 airflow_pgpass="$HOME/.config/nova_shop/pgpass"
-accounts=(etl_service dbt_ro greg)
+accounts=(etl_service dbt_ro greg nora lea samir)
 
 # Every file created from here on is readable by its owner only.
 umask 077
