@@ -18,6 +18,8 @@ Phase 5 (accès) : quatre utilisateurs nominatifs dans les rôles `engineer` et 
 
 Phase 6 (sauvegardes) : `cron` sauvegarde l'historique toutes les 4 heures et tout l'entrepôt chaque jour ; la restauration est prouvée dans une base jetable, table par table.
 
+Phase 7 (niveau de service) : six indicateurs calculés depuis le journal et les sauvegardes, comparés à leur cible sur un tableau de bord.
+
 ## Prérequis
 
 - Docker et Docker Compose
@@ -251,6 +253,14 @@ ops/check_restore.sh              # restaure les derniers fichiers dans une base
 
 Contenu, conservation, reprise après une perte, limites : [`docs/sauvegardes.md`](docs/sauvegardes.md).
 
+## Suivre le niveau de service
+
+```bash
+uv run streamlit run dashboard/app.py     # http://localhost:8501
+```
+
+Six indicateurs avec leur cible et leur état, les dernières exécutions, les échecs récents. Définitions, mode de calcul, conduite à tenir : [`docs/sla.md`](docs/sla.md).
+
 ## Structure
 
 ```
@@ -262,16 +272,17 @@ sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schéma
 etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal, choix du lot, alerte
 dbt/                 snapshots, modèles (staging, marts), macros, tests
 ops/                 amorçage, mots de passe, sauvegardes et restauration, vérifications
+dashboard/           indicateurs de service (sli.py) et page Streamlit (app.py)
 tests/unit/          tests unitaires (pytest, sans base)
 tests/acceptance/    valeurs de contrôle du brief, sur l'entrepôt chargé
-docs/                architecture, accès, sauvegardes
+docs/                architecture, accès, sauvegardes, niveau de service
 data/                ignoré par git : lots CSV, etl_log.csv, sauvegardes
 ```
 
 ## Qualité
 
 - **pre-commit**, à chaque commit : format des messages (Conventional Commits), ruff, pyright, sqlfluff, shellcheck, gitleaks.
-- **Typage** : `uv run pyright` sur `etl/` et `tests/` (mode `standard`, avec `pandas-stubs` ; le DAG, lui, est importé dans l'image par `ops/check_airflow.sh`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
+- **Typage** : `uv run pyright` sur `etl/`, `dashboard/` et `tests/` (mode `standard`, avec `pandas-stubs` ; le DAG, lui, est importé dans l'image par `ops/check_airflow.sh`), le moteur de Pylance : l'éditeur et la CI signalent les mêmes erreurs. pyright applique aussi `LiteralString` : une requête SQL construite à partir de données (f-string) est refusée, ce qui ferme la porte à l'injection SQL.
 - **Tests unitaires** : `uv run pytest tests/unit` (sans base de données).
 - **CI** (GitHub Actions, sur chaque PR et sur `main`) : rejoue les mêmes contrôles, lance les tests unitaires et cherche des secrets dans tout l'historique.
 - **`main` protégée** (ruleset GitHub) : aucun push direct, même pour une correction d'une ligne ; tout passe par une PR, mergée seulement si la CI est verte.
