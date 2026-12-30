@@ -55,6 +55,17 @@ unreadable() {
             and not (has_schema_privilege(n.oid, 'usage') and has_table_privilege(c.oid, 'select'))"
 }
 
+# A table that engineer creates now, as each build does, must be readable at once: this fails
+# if the default privileges are missing, even when every existing table has its grant.
+future_table() {
+    local reader="$1" schema="$2"
+    returns "$reader will read the next table of $schema" "t" "$(query greg novashop_olap "
+        begin;
+        create table $schema.access_probe (id integer);
+        select has_table_privilege('$reader', '$schema.access_probe', 'select');
+        rollback")"
+}
+
 for user in lea samir; do
     echo "== $user (analyst)"
     returns "reads the 5 tables of marts, joined" "t" "$(query "$user" novashop_olap "
@@ -116,6 +127,14 @@ for user in greg nora; do
     done
     returns "is not superuser, nor is engineer" "f" "$(query "$user" novashop_olap \
         "select bool_or(rolsuper) from pg_roles where rolname in (session_user, current_user)")"
+done
+
+echo "== Future tables"
+for user in lea samir; do
+    future_table "$user" marts
+done
+for schema in oltp_src dev_snapshots dev_staging dev_marts; do
+    future_table dbt_ro "$schema"
 done
 
 echo "== dbt_ro (service account, read only)"
