@@ -12,9 +12,9 @@ Ce que la chaîne s'engage à tenir, comment c'est mesuré, et que faire quand u
 | Indicateur | Mesure | Cible | Pourquoi cette cible |
 |---|---|---|---|
 | Fraîcheur de l'entrepôt | temps écoulé depuis la fin de la dernière construction dbt sans erreur | ≤ 26 h | la chaîne passe une fois par jour ; 2 h de marge pour s'en apercevoir |
-| Étapes réussies | étapes terminées sans erreur ÷ étapes exécutées, sur 7 jours | ≥ 95 % | un lot compte 6 étapes, soit 42 par semaine : 2 échecs passent, pas 3 |
-| Durée d'un lot | la plus longue exécution réussie, sur 7 jours | ≤ 10 min | vingt fois la durée habituelle (moins de 30 s) : signale un blocage, pas une variation |
-| Lignes rejetées | lignes rejetées ÷ lignes lues, au dernier chargement réussi de chaque fichier | ≤ 1 % | les lots fournis n'ont aucun rejet ; au-delà, c'est le fichier qui est en cause |
+| Étapes réussies | étapes terminées sans erreur ÷ étapes exécutées, sur 7 jours | ≥ 95 % | un lot compte 6 étapes, soit 42 par semaine : 1 échec isolé passe ; 2 ne passent qu'en fin de chaîne, car un échec empêche aussi les étapes suivantes de compter |
+| Durée d'un lot | la plus longue exécution réussie, sur 7 jours | ≤ 10 min | vingt fois la durée habituelle (moins de 30 s) : signale un vrai ralentissement, pas une variation |
+| Lignes rejetées | lignes rejetées ÷ lignes lues, au dernier chargement réussi de chaque fichier | ≤ 1 % | les lots fournis n'ont aucun rejet ; au-delà de 1 %, le lot est à examiner |
 | Âge de la sauvegarde partielle | temps écoulé depuis la dernière sauvegarde de l'historique | ≤ 5 h | une toutes les 4 h, plus 1 h de marge |
 | Âge de la sauvegarde complète | temps écoulé depuis la dernière sauvegarde de l'entrepôt | ≤ 25 h | une par jour, plus 1 h de marge |
 
@@ -46,6 +46,7 @@ Elle ne se connecte à aucune base et ne demande aucun mot de passe : tout ce qu
 - **Un `skip` seul ne compte pas** : sans `ventes.csv` dans le lot, l'étape n'avait rien à faire.
 - **Une exécution** n'a pas de numéro dans le journal. Comme Airflow lance une seule tâche et une seule exécution à la fois, une nouvelle exécution commence quand une étape déjà vue revient. Elle est *réussie* si ses six étapes sont là, sans erreur ; *incomplète* si elle est en cours ou s'est arrêtée sans laisser de trace.
 - **L'âge d'une sauvegarde** se lit dans le nom du fichier, donc à l'heure où elle a commencé : copier le fichier ne le rajeunit pas.
+- **Arrondi** : toujours du côté défavorable. Un taux de 94,96 % s'affiche 94,9 %, pas 95,0 %.
 - **Heures** : Europe/Paris, comme dans le journal.
 
 ## Quand une cible n'est pas tenue
@@ -60,6 +61,9 @@ Elle ne se connecte à aucune base et ne demande aucun mot de passe : tout ce qu
 
 ## Limites
 
+- **La durée ne voit pas un blocage.** Airflow arrête toute étape après 10 minutes : elle finit en échec, donc hors de cet indicateur, qui ne suit que les lots réussis. Un blocage se voit au taux de réussite, à la fraîcheur et par l'alerte Discord.
+- **Le taux de rejet est global.** Les ventes font près de 90 % des lignes : 50 produits refusés sur 85 donnent 0,9 %, sous la cible. Le détail par fichier est dans le journal.
+- **Une étape relancée seule dans Airflow** ouvre une nouvelle exécution, affichée *incomplète* même si elle va au bout. Fraîcheur et taux de réussite restent justes.
 - **Le tableau de bord ne prévient pas** : il faut l'ouvrir. L'alerte Discord couvre les échecs d'étapes, pas une sauvegarde manquante ni une chaîne qui n'est jamais partie.
 - **Une étape jamais lancée n'est pas comptée.** Après un échec, les étapes suivantes ne partent pas : le taux de réussite ne montre que la première. La fraîcheur, elle, continue de vieillir.
 - **`choisir_lot` et `marquer_lot` n'écrivent au journal qu'en cas d'échec** : leurs succès manquent au taux de réussite, et leur durée à celle du lot.

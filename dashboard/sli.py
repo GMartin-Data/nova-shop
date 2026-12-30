@@ -7,6 +7,8 @@ here. Definitions, targets and limits are explained in docs/sla.md. Every time i
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -45,6 +47,32 @@ class Indicator:
             return "pas de donnée"
         met = self.valeur <= self.cible if self.sens == "max" else self.valeur >= self.cible
         return "tenu" if met else "pas tenu"
+
+
+def format_value(
+    value: float | None, unite: Literal["h", "min", "%"], sens: Literal["max", "min"] = "max"
+) -> str:
+    """Write a measure in French: 3 h 05, 1 min 07 s, 98,5 %.
+
+    Rounded away from the target, so that a value just beyond it is not shown as equal to it.
+
+    Args:
+        value: The measure, None if there is none.
+        unite: Its unit.
+        sens: Whether its target is a maximum (rounded up) or a minimum (rounded down).
+
+    Returns:
+        The text to display.
+    """
+    if value is None:
+        return "—"
+    scaled = round(value * (10 if unite == "%" else 60), 6)  # 6: drops the noise of the floats
+    whole = math.ceil(scaled) if sens == "max" else math.floor(scaled)
+    if unite == "%":
+        return f"{whole / 10:.1f} %".replace(".", ",")
+    if unite == "h":
+        return f"{whole // 60} h {whole % 60:02d}"
+    return f"{whole // 60} min {whole % 60:02d} s"
 
 
 def read_journal(path: Path) -> pd.DataFrame:
@@ -176,10 +204,13 @@ def backup_age(folder: Path, kind: Literal["full", "snapshots"], now: datetime) 
     """Return the hours since the newest backup of a kind began, None if there is none.
 
     The time is that of the file name, the state of the data it holds: a copied file keeps it.
+    Only the names written by ops/backup.sh count.
     """
+    name = re.compile(rf"novashop_olap_{kind}_(\d{{8}}T\d{{6}})\.dump")
     stamps = [
-        datetime.strptime(path.stem.rsplit("_", 1)[1], "%Y%m%dT%H%M%S")
-        for path in folder.glob(f"novashop_olap_{kind}_*.dump")
+        datetime.strptime(match[1], "%Y%m%dT%H%M%S")
+        for path in folder.glob("*.dump")
+        if (match := name.fullmatch(path.name))
     ]
     return _hours(now - max(stamps)) if stamps else None
 

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 import pytest
 from sli import (
+    Etat,
     Indicator,
     backup_age,
     failures,
+    format_value,
     freshness,
     indicators,
     longest_run,
@@ -82,8 +85,33 @@ def path(tmp_path: Path) -> Path:
         (None, "min", "pas de donnée"),
     ],
 )
-def test_state_compares_the_value_with_the_target(valeur, sens, etat) -> None:
+def test_state_compares_the_value_with_the_target(
+    valeur: float | None, sens: Literal["max", "min"], etat: Etat
+) -> None:
     assert Indicator("x", valeur, 10.0, sens, "h", "").etat == etat
+
+
+@pytest.mark.parametrize(
+    ("valeur", "unite", "sens", "texte"),
+    [
+        (None, "h", "max", "—"),
+        (3.5, "h", "max", "3 h 30"),
+        (31 / 6, "min", "max", "5 min 10 s"),  # exact seconds: no extra one from the floats
+        (92.857, "%", "min", "92,8 %"),
+        (100.0, "%", "min", "100,0 %"),
+        # Just beyond the target (95, 1, 26): the text must not say that it is met.
+        (94.958, "%", "min", "94,9 %"),
+        (1.04, "%", "max", "1,1 %"),
+        (26.001, "h", "max", "26 h 01"),
+    ],
+)
+def test_value_is_never_rounded_to_the_good_side(
+    valeur: float | None,
+    unite: Literal["h", "min", "%"],
+    sens: Literal["max", "min"],
+    texte: str,
+) -> None:
+    assert format_value(valeur, unite, sens) == texte
 
 
 # Reading
@@ -225,6 +253,7 @@ def test_backup_age_reads_the_newest_complete_file_of_its_kind(tmp_path: Path) -
         "novashop_olap_full_20270104T120000.dump",
         "novashop_olap_full_20270104T133000.dump.partial",  # not finished
         "novashop_olap_snapshots_20270104T130000.dump",
+        "novashop_olap_full_20270104T120000_copie.dump",  # copied by hand
         "notes.txt",
     ):
         (tmp_path / name).touch()

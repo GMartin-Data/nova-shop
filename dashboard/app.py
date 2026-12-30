@@ -14,7 +14,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import streamlit as st
-from sli import Etat, Indicator, failures, indicators, read_journal, runs
+from sli import Etat, Indicator, failures, format_value, indicators, read_journal, runs
 
 # State -> icon and color of its badge: never the color alone.
 BADGES: dict[Etat, tuple[str, Literal["green", "red", "gray"]]] = {
@@ -25,25 +25,15 @@ BADGES: dict[Etat, tuple[str, Literal["green", "red", "gray"]]] = {
 DATE_FORMAT = "DD/MM/YYYY HH:mm"
 
 
-def format_value(value: float | None, unite: str) -> str:
-    """Write a measure in French: 3 h 05, 1 min 07 s, 98,5 %."""
-    if value is None:
-        return "—"
-    if unite == "%":
-        return f"{value:.1f} %".replace(".", ",")
-    small = round(value * 60)
-    if unite == "h":
-        return f"{small // 60} h {small % 60:02d}"
-    return f"{small // 60} min {small % 60:02d} s"
-
-
 def show_indicator(indicator: Indicator) -> None:
     """Show one tile: the measure, its state, its target."""
     icon, color = BADGES[indicator.etat]
     sign = "≤" if indicator.sens == "max" else "≥"
     with st.container(border=True):
         st.metric(
-            indicator.nom, format_value(indicator.valeur, indicator.unite), help=indicator.aide
+            indicator.nom,
+            format_value(indicator.valeur, indicator.unite, indicator.sens),
+            help=indicator.aide,
         )
         st.badge(indicator.etat, icon=icon, color=color)
         st.caption(f"Cible : {sign} {indicator.cible:g} {indicator.unite}")
