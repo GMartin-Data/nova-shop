@@ -13,7 +13,9 @@ fi
 file="$1"
 db="$2"
 
-export PGHOST=localhost PGPORT=5434 PGUSER=etl_service LC_ALL=C
+# PostgreSQL 18 tools first, like the server: Debian's wrapper would pick the newest installed.
+export PATH="/usr/lib/postgresql/18/bin:$PATH" LC_ALL=C
+export PGHOST=localhost PGPORT=5434 PGUSER=etl_service
 
 pg_restore -w --clean --if-exists --single-transaction --dbname="$db" "$file"
 echo "Restored $file into $db"

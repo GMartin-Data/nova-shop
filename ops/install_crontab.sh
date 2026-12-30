@@ -5,6 +5,9 @@
 # Good when: it prints the two lines and exits 0. Removal: docs/sauvegardes.md.
 set -euo pipefail
 
+# A crontab may hold secrets of other jobs: its copy is for the owner only.
+umask 077
+
 cd "$(dirname "$0")/.."
 
 job="$PWD/ops/backup.sh"

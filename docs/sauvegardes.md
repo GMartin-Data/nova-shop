@@ -30,7 +30,9 @@ flowchart LR
 - **Mot de passe** : aucun dans les scripts ni dans la crontab. `pg_dump` le lit dans `~/.pgpass` ; s'il manque, la sauvegarde échoue au lieu de le demander.
 - **Un `*.dump` est toujours entier** : le fichier porte le suffixe `.partial` tant qu'il n'est pas terminé.
 - **Rotation après un succès seulement** : si les sauvegardes échouent, les dernières bonnes restent, même anciennes.
-- **Une base sans historique est un échec** : juste après une reconstruction, une sauvegarde vide paraîtrait récente et finirait par chasser les bonnes.
+- **Un historique absent ou vide est un échec** : une telle sauvegarde paraîtrait récente et finirait par chasser les bonnes.
+- **Jamais à cheval sur un chargement** : `pg_dump` enregistre vide, sans erreur, une table que la chaîne vient de vider (`truncate`). Le script compare l'état des tables avant et après ; s'il a changé, il recommence une minute plus tard, trois essais au plus.
+- **Outils en version 18**, comme le serveur : si plusieurs versions sont installées, Debian et Ubuntu choisissent sinon la plus récente.
 - **Accès** : dossier et fichiers lisibles par leur propriétaire seul. Ils contiennent des données personnelles, d'où une durée de conservation bornée.
 
 ## Mettre en place, retirer
@@ -61,7 +63,7 @@ ops/check_restore.sh        # restauration dans une base jetable, comparée à l
 
 `ops/restore.sh FICHIER BASE` **remplace** ce que contient la sauvegarde, dans une seule transaction : en cas d'échec, la base reste comme avant. Mettre d'abord le DAG en pause.
 
-**L'historique seul est abîmé** (`snapshots`) :
+**L'historique seul est abîmé** (`snapshots`). Prendre une partielle **postérieure au dernier lot qui a apporté des changements** : une plus ancienne n'a pas les versions créées depuis, et les ventes rattachées à ces versions pointeraient dans le vide. À défaut, restaurer une complète, où historique et ventes concordent.
 
 ```bash
 docker compose exec airflow-scheduler airflow dags pause novashop_lot

@@ -86,7 +86,8 @@ same "rights on future tables" "$(default_rights novashop_olap)" "$(default_righ
 
 echo "== Real recovery: database rebuilt by the bootstrap, full backup, then the partial one"
 new_scratch
-for script in 11_olap_schemas 21_oltp_src_tables 22_lots_charges 30_access; do
+# Not 30_access.sql: it also sets rights on the two real databases.
+for script in 11_olap_schemas 21_oltp_src_tables 22_lots_charges; do
     docker compose exec -T pg-novashop psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$scratch" \
         -f "/sql/$script.sql" >/dev/null
 done

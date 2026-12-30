@@ -9,7 +9,8 @@
 set -euo pipefail
 
 # cron gives almost no environment: set here everything the script relies on.
-export PATH=/usr/bin:/bin LC_ALL=C
+# PostgreSQL 18 tools first, like the server: Debian's wrapper would pick the newest installed.
+export PATH=/usr/lib/postgresql/18/bin:/usr/bin:/bin LC_ALL=C
 export PGHOST=localhost PGPORT=5434 PGUSER=etl_service
 
 cd "$(dirname "$0")/.."
@@ -52,16 +53,47 @@ finish() {
     fi
 }
 trap finish EXIT
+trap 'exit 143' TERM INT HUP
 
-# -w: fail instead of asking for a password. The timeout covers a running load, which locks
-# the tables it reloads.
-pg_dump -w --format=custom --lock-wait-timeout=60s "${selection[@]}" --file="$partial" "$db"
+# Changes each time a table is truncated or recreated, which is what a load does.
+storage() {
+    psql -X -w -tA -v ON_ERROR_STOP=1 -d "$db" -c "
+        select md5(string_agg(c.oid || ':' || c.relfilenode, ',' order by c.oid))
+        from pg_class as c
+        inner join pg_namespace as n on c.relnamespace = n.oid
+        where c.relkind = 'r' and n.nspname !~ '^(pg_|information_schema)'"
+}
 
-# A database just rebuilt has no history yet: its backup would look recent and be worthless,
-# and the rotation would end up deleting the good ones.
-contents="$(pg_restore --list "$partial")"
-if [[ "$contents" != *"TABLE DATA snapshots "* ]]; then
-    log "$kind: no table of the schema snapshots in the backup"
+# Succeeds if every table of the schema snapshots has at least one row in the archive.
+has_history() {
+    pg_restore --data-only --schema=snapshots --file=- "$partial" | awk '
+        in_table && /^\\\.$/ { if (rows == 0) empty++; in_table = 0; next }
+        in_table { rows++; next }
+        /^COPY / { in_table = 1; rows = 0; tables++ }
+        END { exit (tables == 0 || empty > 0) }'
+}
+
+# A table truncated by a load after pg_dump took its snapshot is dumped EMPTY, without an error
+# (TRUNCATE ignores snapshots). So a dump that crossed a load is thrown away and made again.
+# -w: fail instead of asking for a password.
+attempts=3
+for ((attempt = 1; ; attempt++)); do
+    before="$(storage)"
+    pg_dump -w --format=custom --lock-wait-timeout=60s "${selection[@]}" --file="$partial" "$db"
+    after="$(storage)"
+    [[ "$after" != "$before" ]] || break
+    if ((attempt == attempts)); then
+        log "$kind: a load was running at each of the $attempts attempts"
+        exit 1
+    fi
+    log "$kind: a load was running, trying again"
+    sleep "${RETRY_DELAY:-60}"
+done
+
+# Missing or emptied history: the backup would look recent and be worthless, and the rotation
+# would end up deleting the good ones.
+if ! has_history; then
+    log "$kind: no history in the backup (table of the schema snapshots missing or empty)"
     exit 1
 fi
 
