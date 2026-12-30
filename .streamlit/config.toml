@@ -2,6 +2,8 @@
 [server]
 # This computer only: Streamlit listens on every network interface by default.
 address = "localhost"
+# No reload when the code changes: watching the files fails where inotify is saturated.
+fileWatcherType = "none"
 
 [browser]
 gatherUsageStats = false
