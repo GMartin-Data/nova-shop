@@ -61,6 +61,9 @@ flowchart LR
 | Nouvelles tentatives | aucune (`retries=0`) | un échec vient des données ou de la configuration ; chaque essai laisserait sa ligne `error` | `retries` : utile face à un réseau instable, absent ici |
 | Contenu de l'alerte | pipeline, étape, exécution ; jamais le texte de l'erreur | une erreur de base peut citer une ligne, donc une donnée personnelle, et Discord est un service externe | texte complet : plus pratique, mais fait sortir des données |
 | Alerte | webhook Discord | même mécanisme qu'un webhook Slack (une URL secrète, un `POST` JSON) sans application à créer | e-mail SMTP : identifiants d'un compte de messagerie à stocker |
+| Fréquence des sauvegardes | historique toutes les 4 h, entrepôt complet une fois par jour | l'historique est irremplaçable ; le reste se reconstruit depuis les CSV | une seule fréquence : trop rare pour l'un, inutile pour l'autre |
+| Rotation des sauvegardes | par âge, après une sauvegarde réussie seulement | une série d'échecs ne détruit jamais la dernière bonne copie | nettoyage séparé, planifié : supprimerait même quand plus rien n'est produit |
+| Compte des sauvegardes | `etl_service` | compte de service déjà présent, qui voit tout l'entrepôt | compte dédié en lecture seule : moins de droits, un compte et un mot de passe de plus |
 | Tableau de bord | Streamlit | une page Python versionnée, qui lit le journal CSV et les bases directement | Grafana (journal à charger en base, tableaux en JSON), Metabase (définitions non versionnées) |
 
 ## 3. Composants
@@ -122,10 +125,10 @@ flowchart LR
 |---|---|---|---|
 | Rôles `engineer`, `analyst` | `engineer` : tous droits sur OLTP et OLAP, sans superutilisateur ; `analyst` : lecture seule sur `marts`, connexion à l'OLTP refusée ; deux utilisateurs nominatifs dans chacun ([`acces.md`](acces.md)) | PostgreSQL | en place : prouvé par `ops/check_access.sh` |
 | Comptes de service | `etl_service` (Airflow, membre d'`engineer`), `dbt_ro` (lecture de `oltp_src` et `dev_*` pour le développement) ; distincts des comptes humains | PostgreSQL | en place |
-| Sauvegarde complète | `pg_dump` de toute la base OLAP, fichier horodaté | `pg_dump`, `cron` | prévu |
-| Sauvegarde partielle | `pg_dump` du seul schéma `snapshots`, à une autre fréquence | `pg_dump`, `cron` | prévu |
+| Sauvegarde complète (`ops/backup.sh full`) | `pg_dump` de toute la base OLAP, fichier horodaté, chaque jour à 12 h 35, gardé 14 jours ([`sauvegardes.md`](sauvegardes.md)) | `pg_dump`, `cron` | en place |
+| Sauvegarde partielle (`ops/backup.sh snapshots`) | `pg_dump` du seul schéma `snapshots`, toutes les 4 h, gardé 7 jours | `pg_dump`, `cron` | en place |
 | `.pgpass` | fournit les mots de passe à `psql` et `pg_dump` ; aucun mot de passe dans un script | fichier `chmod 600` | en place |
-| Test de restauration | restaure une sauvegarde dans une base jetable et compare les comptes | `pg_restore`, `psql` | prévu |
+| Test de restauration (`ops/check_restore.sh`) | restaure les dernières sauvegardes dans une base jetable et compare chaque table : droits, comptes, contenu | `pg_restore`, `psql` | en place |
 | Tableau de bord SLA | affiche les indicateurs (SLI) et leurs cibles (SLO) calculés depuis le journal et les bases | Streamlit | prévu |
 
 ### 3.5 Qualité du code

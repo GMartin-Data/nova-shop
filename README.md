@@ -16,6 +16,8 @@ Phase 4 (orchestration) : Airflow enchaîne toute la chaîne d'un lot, chaque jo
 
 Phase 5 (accès) : quatre utilisateurs nominatifs dans les rôles `engineer` et `analyst`, OLTP fermé aux analystes, droits conservés quand dbt recrée les tables, le tout prouvé par des connexions réelles.
 
+Phase 6 (sauvegardes) : `cron` sauvegarde l'historique toutes les 4 heures et tout l'entrepôt chaque jour ; la restauration est prouvée dans une base jetable, table par table.
+
 ## Prérequis
 
 - Docker et Docker Compose
@@ -220,7 +222,7 @@ uv run pytest tests/acceptance --lot lot2 --schema-prefix dev_
 
 ## Rejouer depuis zéro
 
-**Efface les deux bases, historique compris.** Les lots CSV suffisent à tout reconstruire, sauf les dates de version (`valide_du`), qui seront celles du rejeu.
+**Efface les deux bases, historique compris.** Les lots CSV suffisent à tout reconstruire, sauf les dates de version (`valide_du`), qui seront celles du rejeu. Pour retrouver l'historique d'origine, suivre plutôt [`docs/sauvegardes.md`](docs/sauvegardes.md#reprise-après-une-perte).
 
 ```bash
 ls sql/                             # doit exister AVANT le démarrage (voir plus bas)
@@ -239,6 +241,16 @@ Puis [activer le DAG](#lancer-la-chaîne-avec-airflow) : l'exécution qui part a
 
 Si le dossier `sql/` manque au premier `docker compose up`, Docker le crée lui-même, vide et propriété de `root` : `docker compose down`, `sudo rmdir sql`, restaurer le dossier (`git restore sql`), puis redémarrer.
 
+## Sauvegarder et restaurer
+
+```bash
+ops/install_crontab.sh            # deux lignes dans la crontab : partielle (4 h), complète (chaque jour)
+ops/backup.sh full                # ou : snapshots ; à la main, en plus de cron
+ops/check_restore.sh              # restaure les derniers fichiers dans une base jetable et compare
+```
+
+Contenu, conservation, reprise après une perte, limites : [`docs/sauvegardes.md`](docs/sauvegardes.md).
+
 ## Structure
 
 ```
@@ -249,11 +261,11 @@ dbt_project.yml      projet dbt, à la racine ; sources dans dbt/
 sql/                 NN_*.sql rejouables : rôles, utilisateurs, fuseau, schémas, tables OLTP, copie brute, droits
 etl/                 ETL 1 (CSV → OLTP), copie OLTP → entrepôt, journal, choix du lot, alerte
 dbt/                 snapshots, modèles (staging, marts), macros, tests
-ops/                 amorçage, mots de passe, vérifications
+ops/                 amorçage, mots de passe, sauvegardes et restauration, vérifications
 tests/unit/          tests unitaires (pytest, sans base)
 tests/acceptance/    valeurs de contrôle du brief, sur l'entrepôt chargé
-docs/                architecture, accès
-data/                ignoré par git : lots CSV, etl_log.csv
+docs/                architecture, accès, sauvegardes
+data/                ignoré par git : lots CSV, etl_log.csv, sauvegardes
 ```
 
 ## Qualité
