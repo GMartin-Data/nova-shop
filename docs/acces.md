@@ -30,7 +30,7 @@ flowchart LR
 
 ## Trois règles à connaître
 
-**La connexion est fermée par défaut.** PostgreSQL ouvre toute base neuve à tous les comptes (`PUBLIC`). `revoke all on database … from public` retire ce droit, puis `connect` est rendu à qui en a besoin. Sans cette ligne, un analyst se connecte à l'OLTP.
+**Les deux bases du projet sont fermées par défaut.** PostgreSQL ouvre toute base neuve à tous les comptes (`PUBLIC`). `revoke all on database … from public` retire ce droit, puis `connect` est rendu à qui en a besoin. Sans cette ligne, un analyst se connecte à l'OLTP. La base de maintenance `postgres`, qui ne contient aucune donnée du projet, garde le réglage d'origine.
 
 **Tout appartient à `engineer`.** Ses membres ouvrent chaque session en son nom (`alter role … set role engineer`) : ce que l'un crée, les autres peuvent le modifier. Le compte réel reste visible (`session_user`).
 
@@ -38,9 +38,9 @@ flowchart LR
 
 ## Pourquoi `marts` seulement pour l'analyst
 
-Le brief donne à l'analyst la lecture de l'OLAP. Ici, elle se limite à `marts` : `oltp_src` et `snapshots` contiennent les téléphones et les dates de naissance, inutiles à l'analyse (minimisation, RGPD). `marts` garde les noms, e-mails et adresses, demandés par le brief.
+Le brief donne à l'analyst la lecture de l'OLAP. Ici, elle se limite à `marts` : `oltp_src` et `snapshots` contiennent les téléphones et les dates de naissance, inutiles à l'analyse (minimisation, RGPD). `marts` garde les noms et e-mails, demandés par le brief, et l'adresse, ajoutée pour que l'ancienne adresse d'un client qui déménage reste visible.
 
-Pour ouvrir tout l'entrepôt, il suffirait d'ajouter les autres schémas aux trois instructions de `sql/30_access.sql` qui nomment `analyst`.
+Pour ouvrir tout l'entrepôt, il suffirait d'ajouter les autres schémas aux trois instructions de `sql/30_access.sql` qui ouvrent le schéma `marts` à `analyst`.
 
 ## Preuve
 
@@ -55,6 +55,7 @@ Le script se connecte depuis le poste avec chaque compte, tente chaque action et
 | lire ses schémas | oui, les 5 tables de `marts` | — | oui |
 | `insert` | refusé | oui | refusé |
 | `update`, `delete`, `truncate`, table temporaire | refusés | `update`, `delete` : oui | non testé |
+| lire une table qui vient d'être créée | oui (`marts`) | — | oui |
 | créer une table | refusé | oui, dans les deux bases | refusé |
 | lire `snapshots` | refusé | — | refusé |
 | lire `oltp_src`, `staging` | refusé | — | `oltp_src` : oui |
