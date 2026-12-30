@@ -32,14 +32,18 @@ check "roles (name|login|superuser|member of)" \
 dbt_ro|t|f|
 engineer|f|f|
 etl_service|t|f|engineer
-greg|t|f|engineer" \
+greg|t|f|engineer
+lea|t|f|analyst
+nora|t|f|engineer
+samir|t|f|analyst" \
     "$(query postgres postgres "
         select r.rolname, r.rolcanlogin, r.rolsuper,
                coalesce(string_agg(g.rolname, ',' order by g.rolname), '')
         from pg_roles as r
         left join pg_auth_members as m on m.member = r.oid
         left join pg_roles as g on g.oid = m.roleid
-        where r.rolname in ('engineer', 'analyst', 'etl_service', 'dbt_ro', 'greg')
+        where r.rolname in ('engineer', 'analyst', 'etl_service', 'dbt_ro', 'greg', 'nora',
+                            'lea', 'samir')
         group by r.rolname, r.rolcanlogin, r.rolsuper
         order by r.rolname")"
 
@@ -57,13 +61,17 @@ check "OLTP schema owner" \
         where nspname = 'oltp'")"
 
 check "OLAP schema owners" \
-    "marts|engineer
+    "dev_marts|engineer
+dev_snapshots|engineer
+dev_staging|engineer
+marts|engineer
 oltp_src|engineer
 snapshots|engineer
 staging|engineer" \
     "$(query postgres novashop_olap "
         select nspname, nspowner::regrole from pg_namespace
-        where nspname in ('oltp_src', 'snapshots', 'staging', 'marts') order by nspname")"
+        where nspname in ('oltp_src', 'snapshots', 'staging', 'marts',
+                          'dev_snapshots', 'dev_staging', 'dev_marts') order by nspname")"
 
 for db in novashop_oltp novashop_olap; do
     check "time zone of $db" "Europe/Paris" "$(query postgres "$db" "show timezone")"
